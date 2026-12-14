@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import com.nuvio.app.core.sync.SwagSettingsMigration
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -251,6 +252,14 @@ internal fun AppGate(
     fun reportAppReady(ready: Boolean) {
         appGateController?.reportAppReady(ready)
         onAppReady?.invoke(ready)
+    }
+
+    LaunchedEffect(authState, profileState.activeProfile?.profileIndex, gateScreen) {
+        val authenticated = authState as? AuthState.Authenticated ?: return@LaunchedEffect
+        val profileId = profileState.activeProfile?.profileIndex ?: return@LaunchedEffect
+        if (ownsAppRuntime && authenticated.isAnonymous && gateScreen == AppGateScreen.Main.name) {
+            SwagSettingsMigration.applyDeviceSettings(profileId, guest = true)
+        }
     }
 
     LaunchedEffect(gateScreen, onAppReady) {

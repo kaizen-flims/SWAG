@@ -67,7 +67,7 @@ import com.nuvio.app.features.search.DiscoverSelectionStorage
 import com.nuvio.app.features.search.SearchHistoryStorage
 import com.nuvio.app.features.servers.ServerStorage
 import com.nuvio.app.features.settings.ProfileTitleFactsStorage
-import com.nuvio.app.features.settings.SettingsConfigTransfer
+import com.nuvio.app.core.sync.SwagSettingsMigration
 import com.nuvio.app.features.settings.SentrySettingsStorage
 import com.nuvio.app.features.settings.AppIconPlatform
 import com.nuvio.app.features.settings.ThemeSettingsStorage
@@ -224,7 +224,7 @@ open class MainActivity : AppCompatActivity() {
                 )
             }
             if (!isFinishing && !isDestroyed) {
-                runCatching { applyBundledDefaultsOnFreshInstall() }
+                runCatching { initializeBundledDefaults() }
                     .onFailure { error ->
                         InAppLogger.warn(
                             "App/Startup",
@@ -237,24 +237,9 @@ open class MainActivity : AppCompatActivity() {
     }
 
 
-    private suspend fun applyBundledDefaultsOnFreshInstall() {
-        val preferences = getSharedPreferences("swag_initial_defaults", MODE_PRIVATE)
-        if (preferences.getBoolean("applied", false)) return
-
-        val packageInfo = packageManager.getPackageInfo(packageName, 0)
-        if (packageInfo.firstInstallTime != packageInfo.lastUpdateTime) {
-            // Existing installations keep their own settings when updating.
-            preferences.edit().putBoolean("applied", true).apply()
-            return
-        }
-
-        val bundledConfig = assets.open("swag-default-settings.json").bufferedReader().use { it.readText() }
-        if (SettingsConfigTransfer.importBundledDefaults(bundledConfig)) {
-            preferences.edit().putBoolean("applied", true).apply()
-            InAppLogger.info("App/Startup", "bundled default settings applied")
-        } else {
-            InAppLogger.warn("App/Startup", "bundled default settings were not fully applied; will retry next launch")
-        }
+    private fun initializeBundledDefaults() {
+        val content = assets.open("swag-default-settings.json").bufferedReader().use { it.readText() }
+        SwagSettingsMigration.initialize(content)
     }
 
     private fun showContent() {

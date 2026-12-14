@@ -41,6 +41,7 @@ import io.github.jan.supabase.postgrest.rpc
 import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -115,6 +116,7 @@ object ProfileSettingsSync {
             }
             isServerSyncInFlight = true
             try {
+                val migrationToken = SwagSettingsMigration.token(profileId)
                 val localBlob = exportSettingsBlob()
                 if (ProfileRepository.activeProfileId != profileId) return@withLock false
                 val localSignature = buildSignature(localBlob)
@@ -128,34 +130,47 @@ object ProfileSettingsSync {
                 val response = result.decodeList<SettingsBlobResponse>().firstOrNull()
                 val remoteJson = response?.settingsJson
 
-                if (remoteJson == null) {
-                    log.i { "pull(profileId=$profileId) — no remote settings blob found" }
-                    return@withLock false
+                if (migrationToken != null && !SwagSettingsMigration.isCurrent(migrationToken)) return@withLock false
+
+                val remoteBlob = remoteJson?.let {
+                    json.decodeFromJsonElement(MobileProfileSettingsBlob.serializer(), it)
+                }
+                val migration = migrationToken?.takeIf { SwagSettingsMigration.enabled }
+                if (migration != null && (remoteBlob?.swagDefaultsRevision ?: 0) >= SWAG_DEFAULTS_REVISION) {
+                    SwagSettingsMigration.markCompleted(migration, "profile")
                 }
 
                 isApplyingRemoteBlob = true
                 try {
-                    val remoteBlob = runCatching {
-                        json.decodeFromJsonElement(MobileProfileSettingsBlob.serializer(), remoteJson)
-                    }.getOrElse { error ->
-                        log.e(error) { "pull(profileId=$profileId) — failed to decode remote settings blob" }
-                        return@withLock false
-                    }
-                    val remoteSignature = buildSignature(remoteBlob)
-                    if (remoteSignature == localSignature) {
-                        log.d { "pull(profileId=$profileId) — remote matches local" }
-                        return@withLock false
+                    if (migration != null && !SwagSettingsMigration.completed(migration, "profile")) {
+                        // If the first upload failed, retry the current local preferences rather
+                        // than importing again and losing any edits made in the meantime.
+                        if (!SwagSettingsMigration.applied(migration, "profile")) {
+                            remoteBlob?.let(::applyRemoteBlob)
+                            check(SwagSettingsMigration.applyCloudSection(migration, "profile")) {
+                                "SWAG profile preset import incomplete"
+                            }
+                            SwagSettingsMigration.markApplied(migration, "profile")
+                        }
+                        if (!SwagSettingsMigration.isCurrent(migration)) return@withLock false
+                        pushToRemoteLocked(profileId, exportSettingsBlob().copy(swagDefaultsRevision = SWAG_DEFAULTS_REVISION))
+                        SwagSettingsMigration.markCompleted(migration, "profile")
+                        skipNextPushSignature = currentObservedStateSignature()
+                        log.i { "SWAG defaults migrated for profile=$profileId" }
+                        return@withLock true
                     }
 
+                    if (remoteBlob == null) return@withLock false
+                    if (buildSignature(remoteBlob) == localSignature) return@withLock false
                     if (ProfileRepository.activeProfileId != profileId) return@withLock false
                     applyRemoteBlob(remoteBlob)
                     skipNextPushSignature = currentObservedStateSignature()
+                    true
                 } finally {
                     isApplyingRemoteBlob = false
                 }
-
-                log.i { "pull(profileId=$profileId) — applied remote settings blob" }
-                true
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: Exception) {
                 log.e(error) { "pull(profileId=$profileId) — FAILED" }
                 false
@@ -170,6 +185,10 @@ object ProfileSettingsSync {
         return syncMutex.withLock {
             runCatching {
                 val profileId = ProfileRepository.activeProfileId
+                val migration = SwagSettingsMigration.token(profileId)
+                // Never overwrite an unread server blob before the first migration pull.
+                if (SwagSettingsMigration.enabled && migration != null &&
+                    !SwagSettingsMigration.completed(migration, "profile")) return@runCatching false
                 val blob = exportSettingsBlob()
                 if (ProfileRepository.activeProfileId != profileId) return@runCatching false
                 pushToRemoteLocked(profileId, blob)
@@ -238,6 +257,9 @@ object ProfileSettingsSync {
     private fun exportSettingsBlob(): MobileProfileSettingsBlob {
         ensureRepositoriesLoaded()
         return MobileProfileSettingsBlob(
+            swagDefaultsRevision = SwagSettingsMigration.token(ProfileRepository.activeProfileId)
+                ?.takeIf { SwagSettingsMigration.completed(it, "profile") }
+                ?.let { SWAG_DEFAULTS_REVISION } ?: 0,
             features = MobileProfileSettingsFeatures(
                 themeSettings = ThemeSettingsStorage.exportToSyncPayload(),
                 posterCardStyleSettingsPayload = PosterCardStyleStorage.loadPayload().orEmpty().trim(),
@@ -383,6 +405,7 @@ object ProfileSettingsSync {
 @Serializable
 private data class MobileProfileSettingsBlob(
     val version: Int = 4,
+    @SerialName("swag_defaults_revision") val swagDefaultsRevision: Int = 0,
     val features: MobileProfileSettingsFeatures = MobileProfileSettingsFeatures(),
 )
 

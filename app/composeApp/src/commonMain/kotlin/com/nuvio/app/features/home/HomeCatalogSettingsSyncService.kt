@@ -5,12 +5,18 @@ import com.nuvio.app.core.auth.AuthRepository
 import com.nuvio.app.core.auth.AuthState
 import com.nuvio.app.core.network.SupabaseProvider
 import com.nuvio.app.core.sync.HOME_CATALOG_SHARED_SYNC_PLATFORM
+import com.nuvio.app.core.sync.SwagSettingsMigration
+import com.nuvio.app.core.sync.SWAG_DEFAULTS_REVISION
+import com.nuvio.app.core.sync.SWAG_DEFAULTS_REVISION_KEY
 import com.nuvio.app.core.sync.putSyncOriginClientId
 import com.nuvio.app.features.profiles.ProfileRepository
 import io.github.jan.supabase.postgrest.postgrest
 import io.github.jan.supabase.postgrest.rpc
 import kotlin.concurrent.Volatile
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -20,6 +26,8 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
@@ -83,6 +91,7 @@ object HomeCatalogSettingsSyncService {
     var isSyncingFromRemote: Boolean = false
 
     private var pushJob: Job? = null
+    private val syncMutex = Mutex()
 
     @Volatile
     private var completedInitialPull: PullToken? = null
@@ -90,11 +99,12 @@ object HomeCatalogSettingsSyncService {
     @Volatile
     private var cachedSharedSettings: CachedSharedSettings? = null
 
-    suspend fun pullFromServer(profileId: Int) {
+    suspend fun pullFromServer(profileId: Int): Unit = syncMutex.withLock {
         runCatching {
-            val pullToken = currentPullToken(profileId) ?: return
+            val pullToken = currentPullToken(profileId) ?: return@withLock
             val localPayload = HomeCatalogSettingsRepository.exportToSyncPayload()
             val remoteBlob = fetchRemoteBlob(profileId)
+            if (currentPullToken() != pullToken) return@withLock
             cachedSharedSettings = CachedSharedSettings(
                 token = pullToken,
                 settingsJson = remoteBlob?.settingsJson ?: buildJsonObject { },
@@ -103,32 +113,55 @@ object HomeCatalogSettingsSyncService {
                 decodePayloadPreservingLocalDefaults(blob.settingsJson, localPayload)
             }
 
+            val migration = SwagSettingsMigration.token(profileId)?.takeIf { SwagSettingsMigration.enabled }
+            val revision = (remoteBlob?.settingsJson?.get(SWAG_DEFAULTS_REVISION_KEY) as? JsonPrimitive)?.intOrNull ?: 0
+            if (migration != null && revision >= SWAG_DEFAULTS_REVISION) {
+                SwagSettingsMigration.markCompleted(migration, "home")
+            }
+            if (migration != null && !SwagSettingsMigration.completed(migration, "home")) {
+                check(remoteBlob == null || remotePayload != null) { "Invalid remote home settings" }
+                if (!SwagSettingsMigration.applied(migration, "home")) {
+                    remotePayload?.let(::applyRemotePayload)
+                    check(SwagSettingsMigration.applyCloudSection(migration, "home")) {
+                        "SWAG home preset import incomplete"
+                    }
+                    SwagSettingsMigration.markApplied(migration, "home")
+                }
+                if (!SwagSettingsMigration.isCurrent(migration)) return@withLock
+                check(pushToRemote(pullToken, SWAG_DEFAULTS_REVISION)) { "SWAG home preset upload incomplete" }
+                SwagSettingsMigration.markCompleted(migration, "home")
+                markInitialPullComplete(pullToken)
+                return@withLock
+            }
+
             if (remoteBlob == null) {
                 log.i { "pullFromServer — no remote home catalog settings found; preserving local" }
                 markInitialPullComplete(pullToken)
-                return
+                return@withLock
             }
 
             if (remotePayload == null) {
                 log.w { "pullFromServer — failed to parse remote home catalog settings" }
                 markInitialPullComplete(pullToken)
-                return
+                return@withLock
             }
 
             if (remotePayload.items.isEmpty()) {
                 log.i { "pullFromServer — remote has empty items, preserving local catalog order" }
                 applyRemotePayload(remotePayload)
                 markInitialPullComplete(pullToken)
-                return
+                return@withLock
             }
 
             applyRemotePayload(remotePayload)
             log.i { "pullFromServer — applied ${remotePayload.items.size} items from remote" }
             markInitialPullComplete(pullToken)
         }.onFailure { e ->
+            if (e is CancellationException) throw e
             isSyncingFromRemote = false
             log.e(e) { "pullFromServer — FAILED" }
         }
+        Unit
     }
 
     fun triggerPush() {
@@ -142,14 +175,24 @@ object HomeCatalogSettingsSyncService {
             delay(500)
             if (isSyncingFromRemote) return@launch
             if (currentPullToken() != requestedToken) return@launch
-            pushToRemote(requestedToken)
+            syncMutex.withLock {
+                if (currentPullToken() == requestedToken) pushToRemote(requestedToken)
+            }
         }
     }
 
-    private suspend fun pushToRemote(token: PullToken) {
+    private suspend fun pushToRemote(token: PullToken, migrationRevision: Int = 0): Boolean =
         runCatching {
+            if (currentPullToken() != token) return@runCatching false
             val payload = HomeCatalogSettingsRepository.exportToSyncPayload()
-            val jsonElement = mergedSharedPayloadJson(token, payload)
+            val merged = mergedSharedPayloadJson(token, payload)
+            val migration = SwagSettingsMigration.token(token.profileId)
+            val revision = if (migrationRevision > 0 ||
+                (migration != null && SwagSettingsMigration.completed(migration, "home"))) SWAG_DEFAULTS_REVISION else 0
+            val jsonElement = if (revision > 0) buildJsonObject {
+                merged.forEach { (key, value) -> put(key, value) }
+                put(SWAG_DEFAULTS_REVISION_KEY, revision)
+            } else merged
 
             val params = buildJsonObject {
                 put("p_profile_id", token.profileId)
@@ -160,10 +203,12 @@ object HomeCatalogSettingsSyncService {
             SupabaseProvider.client.postgrest.rpc("sync_push_home_catalog_settings", params)
             cachedSharedSettings = CachedSharedSettings(token = token, settingsJson = jsonElement)
             log.d { "pushToRemote — success" }
-        }.onFailure { e ->
+            true
+        }.getOrElse { e ->
+            if (e is CancellationException) throw e
             log.e(e) { "pushToRemote — FAILED" }
+            false
         }
-    }
 
     private fun currentPullToken(profileId: Int = ProfileRepository.activeProfileId): PullToken? {
         val authState = AuthRepository.state.value

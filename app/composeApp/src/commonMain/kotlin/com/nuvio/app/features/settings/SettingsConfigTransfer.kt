@@ -186,6 +186,8 @@ internal object SettingsConfigTransfer {
         )
     }
 
+    suspend fun importPresetSections(settings: JsonObject): Boolean = importAll(settings) == 0
+
     suspend fun importBundledDefaults(content: String): Boolean {
         val config = parse(content) ?: return false
         return try {
