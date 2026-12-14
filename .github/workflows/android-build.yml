@@ -169,3 +169,50 @@ jobs:
           path: app/androidApp/build/outputs/apk/full/release/androidApp-full-release.apk
           if-no-files-found: error
           retention-days: 30
+
+  # Publish only an explicitly requested versioned release, after the signed build passes.
+  publish-release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: SWAG v1.0.1')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Check out exact release source
+        uses: actions/checkout@v6
+      - name: Download verified signed universal APK
+        uses: actions/download-artifact@v4
+        with:
+          name: swag-universal-release
+          path: release-artifact
+      - name: Publish SWAG v1.0.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VERSION="$(sed -n 's/^nuvio\.app\.versionName=//p' app/gradle.properties)"
+          VERSION_CODE="$(sed -n 's/^nuvio\.app\.versionCode=//p' app/gradle.properties)"
+          test "$VERSION" = "1.0.1"
+          test "$VERSION_CODE" = "157"
+          cp release-artifact/androidApp-full-release.apk SWAG.apk
+          test -s SWAG.apk
+          cat > release-notes.md <<'EOF'
+          ## #SWAG v1.0.1
+
+          - Updated the built-in SWAG settings preset, including theme, navigation glass, player appearance and home catalog preferences.
+          - Added a versioned, one-time settings migration for existing profiles. The preset intentionally replaces the included preferences during the first successful sync after updating.
+          - Normal customization and cloud sync resume after migration.
+          - Watch history, libraries and account credentials are not intentionally reset.
+          - Added retry handling for incomplete migrations and verification of the APK's bundled settings asset.
+
+          **Android:** universal signed APK. Install over v1.0.0 without uninstalling.
+
+          Existing users should be aware that this update changes their saved preferences once. Device-specific and cloud migration behavior may differ; upgrade testing on a physical device has not yet been verified.
+          EOF
+          # Do not silently overwrite an existing published release.
+          gh release create "v$VERSION" SWAG.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "#SWAG | v$VERSION" \
+            --notes-file release-notes.md \
+            --latest
