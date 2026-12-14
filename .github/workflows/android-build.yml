@@ -172,7 +172,8 @@ jobs:
 
   # Publish only an explicitly requested versioned release, after the signed build passes.
   publish-release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: SWAG v1.0.1')
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: SWAG v1.0.1')
     needs: build
     runs-on: ubuntu-24.04
     permissions:
