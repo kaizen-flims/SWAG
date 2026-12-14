@@ -342,6 +342,10 @@ object SyncManager {
         val authState = AuthRepository.state.value
         if (authState !is AuthState.Authenticated || authState.isAnonymous) return
 
+        if (SwagSettingsMigration.needsCloudMigration(profileId)) {
+            startFullProfilePull(profileId, reason = "swag-defaults-migration")
+            return
+        }
         if (!force && hasRecentActivityPull(profileId)) {
             return
         }
@@ -422,7 +426,10 @@ object SyncManager {
             } finally {
                 WatchProgressSourceCoordinator.resumeAutomaticTransitions()
             }
-            SwagSettingsMigration.applyDeviceSettings(profileId, guest = false)
+            if ((AuthRepository.state.value as? AuthState.Authenticated)?.userId == currentAuthState.userId &&
+                ProfileRepository.activeProfileId == profileId) {
+                SwagSettingsMigration.applyDeviceSettings(profileId, guest = false)
+            }
             synchronized(pullStateLock) {
                 activityPullFreshness = activityPullFreshness.recordIfSuccessful(
                     profileId = profileId,
@@ -535,6 +542,10 @@ object SyncManager {
                     continue
                 }
 
+                if (SwagSettingsMigration.needsCloudMigration(profileId)) {
+                    startFullProfilePull(profileId, reason = "swag-defaults-retry")
+                    continue
+                }
                 TrackingProviderRegistry.ensureLoaded()
                 TrackingSettingsRepository.ensureLoaded()
 

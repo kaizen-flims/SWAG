@@ -19,6 +19,7 @@ internal const val SWAG_DEFAULTS_REVISION_KEY = "swag_defaults_revision"
 internal data class SwagMigrationToken(val userId: String, val profileId: Int)
 
 internal object SwagSettingsMigration {
+    @kotlin.concurrent.Volatile
     private var preset: JsonObject? = null
     private val deviceMutex = Mutex()
     val enabled: Boolean get() = preset != null
@@ -35,7 +36,13 @@ internal object SwagSettingsMigration {
         return SwagMigrationToken(auth.userId, profileId)
     }
 
-    fun isCurrent(token: SwagMigrationToken): Boolean = token(token.profileId) == token
+    fun isCurrent(token: SwagMigrationToken): Boolean = this.token(token.profileId) == token
+
+    fun needsCloudMigration(profileId: Int): Boolean {
+        val token = token(profileId) ?: return false
+        return enabled && (!completed(token, "profile") || !completed(token, "home") ||
+            !completed(token, "device"))
+    }
 
     private fun key(token: SwagMigrationToken, section: String, state: String) =
         "swag_defaults_${SWAG_DEFAULTS_REVISION}_${token.userId}_${token.profileId}_${section}_${state}"

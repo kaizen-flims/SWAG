@@ -176,7 +176,12 @@ object HomeCatalogSettingsSyncService {
             if (isSyncingFromRemote) return@launch
             if (currentPullToken() != requestedToken) return@launch
             syncMutex.withLock {
-                if (currentPullToken() == requestedToken) pushToRemote(requestedToken)
+                val migration = SwagSettingsMigration.token(requestedToken.profileId)
+                if (currentPullToken() == requestedToken &&
+                    (!SwagSettingsMigration.enabled || migration == null ||
+                        SwagSettingsMigration.completed(migration, "home"))) {
+                    pushToRemote(requestedToken)
+                }
             }
         }
     }
