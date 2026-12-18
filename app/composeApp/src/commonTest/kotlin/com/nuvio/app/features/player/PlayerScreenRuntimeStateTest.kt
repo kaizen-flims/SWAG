@@ -1,5 +1,6 @@
 package com.nuvio.app.features.player
 
+import com.nuvio.app.features.localvideo.LOCAL_VIDEO_TYPE
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.ui.Modifier
 import com.nuvio.app.features.streams.StreamsUiState
@@ -13,6 +14,24 @@ import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class PlayerScreenRuntimeStateTest {
+
+    @Test
+    fun folderVideosKeepTheirPlayerSettingsWithoutReportingWatchHistory() {
+        val args = testPlayerScreenArgs().copy(
+            sourceUrl = "content://provider/tree/films/document/7",
+            videoId = null,
+            contentType = LOCAL_VIDEO_TYPE,
+            parentMetaType = LOCAL_VIDEO_TYPE,
+            parentMetaId = "local-key",
+        )
+        val runtime = PlayerScreenRuntime(args)
+        assertTrue(runtime.isLocalVideo)
+        assertFalse(runtime.shouldTrackWatchProgress)
+        assertNull(runtime.playbackSession.lastSourceUrl)
+        assertEquals("local-key", runtime.playbackSession.videoId)
+        assertFalse(runtime.isLiveTvPlayback)
+        assertTrue(PlayerScreenRuntime(testPlayerScreenArgs()).shouldTrackWatchProgress)
+    }
 
     @Test
     fun controlsStartHidden() {

@@ -1,5 +1,6 @@
 package com.nuvio.app.features.player
 
+import com.nuvio.app.features.localvideo.LOCAL_VIDEO_TYPE
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -78,6 +79,7 @@ internal class PlayerScreenRuntime(
     var externalSubtitles by mutableStateOf(args.externalSubtitles)
     val isSeries: Boolean get() = parentMetaType == "series"
     val isLiveTvPlayback: Boolean get() = contentType == "live"
+    val isLocalVideo: Boolean get() = parentMetaType == LOCAL_VIDEO_TYPE
 
     lateinit var scope: CoroutineScope
     lateinit var hapticFeedback: HapticFeedback
@@ -119,7 +121,7 @@ internal class PlayerScreenRuntime(
     var playerControlsLocked by mutableStateOf(false)
     // Live TV plays an HLS master as it is, so ExoPlayer can switch quality with the connection.
     private val shouldResolveInitialPlayerQuality: Boolean
-        get() = !isLiveTvPlayback &&
+        get() = !isLocalVideo && !isLiveTvPlayback &&
             torrentInfoHash == null &&
             sourceAudioUrl == null &&
             sourceUrl.contains(".m3u8", ignoreCase = true)

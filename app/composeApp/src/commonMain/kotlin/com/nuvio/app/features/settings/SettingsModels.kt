@@ -178,7 +178,7 @@ internal enum class SettingsPage(
         parentPage = Root,
     ),
     Downloads(
-        titleRes = Res.string.compose_settings_root_downloads_title,
+        titleRes = Res.string.local_video_settings,
         category = SettingsCategory.Watch,
         parentPage = Root,
     ),

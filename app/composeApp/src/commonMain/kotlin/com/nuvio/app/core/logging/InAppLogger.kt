@@ -103,6 +103,7 @@ object InAppLogger {
     fun redactUrl(url: String?, maxLength: Int = 180): String {
         val raw = url?.trim().orEmpty()
         if (raw.isEmpty()) return "<empty>"
+        if (raw.startsWith("content:", ignoreCase = true)) return "content://…"
 
         val withoutQuery = raw.substringBefore('?').substringBefore('#')
         val schemeSeparator = withoutQuery.indexOf("://")

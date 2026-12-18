@@ -172,7 +172,7 @@ internal fun PlayerScreenRuntime.RenderPlayerRuntimeUi(
         val resolvingTorrentInfoHash = activeTorrentInfoHash
 
         selectedPlayerQualityId = null
-        val shouldInspectHls = activeTorrentInfoHash == null &&
+        val shouldInspectHls = !isLocalVideo && activeTorrentInfoHash == null &&
             activeSourceAudioUrl == null &&
             activeSourceUrl.contains(".m3u8", ignoreCase = true)
         val waitForQuality = shouldInspectHls && !isLiveTvPlayback
@@ -504,7 +504,7 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
         null
     }
     val partyState by PartyRepository.state.collectAsStateWithLifecycle()
-    val partyActive = partyState.party != null
+    val partyActive = !isLocalVideo && partyState.party != null
     val playerBadges = rememberPlayerBadges()
     // Live TV channel artwork is not a title logo; retain the program title text instead.
     val playerTitleLogo = if (isLiveTvPlayback) null else logo
@@ -564,7 +564,7 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
                 flushWatchProgress()
                 args.onBack()
             },
-            onPartyClick = if (PartyRepository.available.collectAsStateWithLifecycle().value) {
+            onPartyClick = if (!isLocalVideo && PartyRepository.available.collectAsStateWithLifecycle().value) {
                 { openPartyPanel() }
             } else {
                 null
@@ -1300,7 +1300,7 @@ private fun PlayerScreenRuntime.RenderPlayerModals() {
 @Composable
 private fun PlayerScreenRuntime.currentUserRatingTarget(): TrackingRatingTarget? =
     remember(parentMetaId, contentType, parentMetaType, activeVideoId, activeSeasonNumber, activeEpisodeNumber) {
-        if (isLiveTvPlayback) null else currentTrackingMedia().toUserRatingTarget()
+        if (isLiveTvPlayback || isLocalVideo) null else currentTrackingMedia().toUserRatingTarget()
     }
 
 private const val MOVIE_RECOMMENDATION_LIMIT = 10

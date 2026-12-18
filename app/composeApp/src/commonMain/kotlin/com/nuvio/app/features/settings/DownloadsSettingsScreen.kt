@@ -7,7 +7,7 @@ import com.nuvio.app.core.ui.NuvioScreen
 import com.nuvio.app.core.ui.NuvioScreenHeader
 import com.nuvio.app.features.downloads.DownloadsSettingsRepository
 import nuvio.composeapp.generated.resources.Res
-import nuvio.composeapp.generated.resources.compose_settings_root_downloads_title
+import nuvio.composeapp.generated.resources.local_video_settings
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
@@ -21,7 +21,7 @@ fun DownloadsSettingsScreen(
     ) {
         stickyHeader {
             NuvioScreenHeader(
-                title = stringResource(Res.string.compose_settings_root_downloads_title),
+                title = stringResource(Res.string.local_video_settings),
                 onBack = onBack,
             )
         }

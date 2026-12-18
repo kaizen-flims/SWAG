@@ -179,7 +179,9 @@ actual fun PlatformPlayerSurface(
         initialPositionRequestKey.orEmpty(),
     )
 
-    val castBridge = rememberPlayerCastBridge(enabled = !useYoutubeChunkedPlayback)
+    val castBridge = rememberPlayerCastBridge(
+        enabled = !useYoutubeChunkedPlayback && !sourceUrl.startsWith("content:", ignoreCase = true),
+    )
     if (castBridge != null) {
         SideEffect {
             castBridge.bind(
@@ -2488,12 +2490,11 @@ private class NuvioLibmpvView(
         }
     }
 
-    private fun String.toMpvSource(): String =
-        if (!startsWith("file:", ignoreCase = true)) {
-            this
-        } else {
-            runCatching { File(URI(this)).absolutePath }.getOrDefault(this)
-        }
+    private fun String.toMpvSource(): String = when {
+        startsWith("content:", ignoreCase = true) -> documentSource(this)
+        startsWith("file:", ignoreCase = true) -> runCatching { File(URI(this)).absolutePath }.getOrDefault(this)
+        else -> this
+    }
 
     fun setPaused(paused: Boolean) {
         executeMpv { setPausedNow(paused) }
@@ -3303,6 +3304,7 @@ private fun Int.logIfMpvError(option: String) {
 }
 
 private fun String.redactedPlaybackUrlForLogs(maxLength: Int = 180): String {
+    if (startsWith("content:", ignoreCase = true)) return "content://…"
     val withoutQuery = substringBefore('?')
     return if (withoutQuery.length <= maxLength) {
         withoutQuery

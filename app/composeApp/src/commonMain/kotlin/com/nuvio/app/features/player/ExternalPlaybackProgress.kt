@@ -1,5 +1,7 @@
 package com.nuvio.app.features.player
 
+import com.nuvio.app.features.localvideo.saveLocalVideoProgress
+import com.nuvio.app.features.localvideo.LOCAL_VIDEO_TYPE
 import com.nuvio.app.features.tracking.TrackingScrobbleAction
 import com.nuvio.app.features.tracking.TrackingScrobbleCoordinator
 import com.nuvio.app.features.tracking.TrackingScrobbleEvent
@@ -36,6 +38,12 @@ internal suspend fun recordExternalPlaybackProgress(
 ) {
     if (PlayerSettingsRepository.uiState.value.privateViewingEnabled) return
     val session = result.playbackSession ?: fallbackSession ?: return
+    if (session.parentMetaType == LOCAL_VIDEO_TYPE) {
+        saveLocalVideoProgress(
+            session.profileId, session.parentMetaId, result.positionMs, result.durationMs ?: 0L, !result.endedByUser,
+        )
+        return
+    }
     // A completed playback may carry no position at all (MX Player), so only drop position-less
     // results that were not reported as played to the end.
     if (result.positionMs <= 0L && result.endedByUser) return

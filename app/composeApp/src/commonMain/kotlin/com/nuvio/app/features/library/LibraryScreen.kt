@@ -1,5 +1,7 @@
 package com.nuvio.app.features.library
 
+import com.nuvio.app.features.player.PlayerLaunch
+import com.nuvio.app.features.localvideo.LocalVideoLibrary
 import androidx.compose.material.icons.rounded.CalendarMonth
 import com.nuvio.app.core.ui.background.isGlassUiActive
 import com.nuvio.app.core.ui.background.appGlassBackdrop
@@ -200,6 +202,7 @@ fun LibraryScreen(
     onPreviewClick: ((MetaPreview) -> Unit)? = null,
     onPreviewLongClick: ((MetaPreview) -> Unit)? = null,
     onDownloadsClick: (() -> Unit)? = null,
+    onLocalVideoPlay: (PlayerLaunch) -> Unit = {},
 ) {
     val uiState by remember {
         LibraryRepository.ensureLoaded()
@@ -278,7 +281,9 @@ fun LibraryScreen(
     var selectedLibrarySectionKey by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedLibraryType by rememberSaveable { mutableStateOf<String?>(null) }
     val coroutineScope = rememberCoroutineScope()
-    val listState = rememberLazyListState()
+    val remoteListState = rememberLazyListState()
+    val localListState = rememberLazyListState()
+    val listState = if (sourceMode == LibraryViewMode.Local) localListState else remoteListState
     ScreenActivityEffect(listState) { screenActive ->
         if (!screenActive) listState.stopScroll()
     }
@@ -378,7 +383,7 @@ fun LibraryScreen(
         }
     }
 
-    ScreenActivityEffect(scrollToTopRequests) { screenActive ->
+    ScreenActivityEffect(scrollToTopRequests, listState) { screenActive ->
         if (!screenActive) return@ScreenActivityEffect
         scrollToTopRequests.collect {
             listState.animateScrollToItem(0)
@@ -476,6 +481,9 @@ fun LibraryScreen(
                         }
                     },
                     modifier = Modifier.padding(horizontal = 16.dp),
+                    actions = {
+                        if (onDownloadsClick != null) LibraryDownloadsButton(onClick = onDownloadsClick)
+                    },
                 )
                 LibrarySourceSwitch(
                     selectedMode = sourceMode,
@@ -553,15 +561,16 @@ fun LibraryScreen(
                             )
                         }
                     }
-                    if (onDownloadsClick != null) {
-                        LibraryDownloadsButton(onClick = onDownloadsClick)
-                    }
                 }
                 Spacer(modifier = Modifier.height(6.dp))
             }
         }
 
         BoxWithConstraints(modifier = Modifier.weight(1f)) {
+            if (sourceMode == LibraryViewMode.Local) {
+                LocalVideoLibrary(listState = listState, onPlay = onLocalVideoPlay)
+                return@BoxWithConstraints
+            }
             val windowSize = LocalWindowInfo.current.containerSize
             val density = LocalDensity.current
             val windowShortSide = with(density) { minOf(windowSize.width, windowSize.height).toDp() }
@@ -1037,24 +1046,33 @@ private fun LibrarySourceSwitch(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        LibraryChip(
-            label = stringResource(Res.string.library_source_saved),
-            selected = selectedMode == LibraryViewMode.Saved,
-            onClick = { onModeSelected(LibraryViewMode.Saved) },
-        )
-        LibraryChip(
-            label = stringResource(Res.string.library_source_cloud),
-            selected = selectedMode == LibraryViewMode.Cloud,
-            onClick = { onModeSelected(LibraryViewMode.Cloud) },
-        )
-        if (showServers) {
+        Row(
+            modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             LibraryChip(
-                label = stringResource(Res.string.library_source_servers),
-                selected = selectedMode == LibraryViewMode.Servers,
-                onClick = { onModeSelected(LibraryViewMode.Servers) },
+                label = stringResource(Res.string.library_source_saved),
+                selected = selectedMode == LibraryViewMode.Saved,
+                onClick = { onModeSelected(LibraryViewMode.Saved) },
             )
+            LibraryChip(
+                label = stringResource(Res.string.library_source_local),
+                selected = selectedMode == LibraryViewMode.Local,
+                onClick = { onModeSelected(LibraryViewMode.Local) },
+            )
+            LibraryChip(
+                label = stringResource(Res.string.library_source_cloud),
+                selected = selectedMode == LibraryViewMode.Cloud,
+                onClick = { onModeSelected(LibraryViewMode.Cloud) },
+            )
+            if (showServers) {
+                LibraryChip(
+                    label = stringResource(Res.string.library_source_servers),
+                    selected = selectedMode == LibraryViewMode.Servers,
+                    onClick = { onModeSelected(LibraryViewMode.Servers) },
+                )
+            }
         }
-        Spacer(modifier = Modifier.weight(1f))
         Row(
             horizontalArrangement = Arrangement.spacedBy(0.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -3194,6 +3212,7 @@ private fun isoEpochDay(date: String): Long {
 
 private enum class LibraryViewMode {
     Saved,
+    Local,
     Cloud,
     Servers,
 }

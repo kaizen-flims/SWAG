@@ -42,6 +42,15 @@ class PlaybackSubtitleMimeTest {
     }
 
     @Test
+    fun documentWithOpaqueIdUsesSidecarFilenameForMimeType() {
+        val url = "content://provider/tree/1/document/27"
+        val track = StreamSubtitle(url = url, language = "bn", name = "Film.bn.ass")
+        val config = startupSubtitleConfigurations(listOf(track)).single()
+        assertEquals(url, config.uri.toString())
+        assertEquals(MimeTypes.TEXT_SSA, config.mimeType)
+    }
+
+    @Test
     fun urlGuessDoesNotRequireANetworkProbe() {
         assertEquals(
             MimeTypes.APPLICATION_SUBRIP,

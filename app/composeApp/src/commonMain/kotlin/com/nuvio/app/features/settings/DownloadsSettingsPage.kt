@@ -1,5 +1,6 @@
 package com.nuvio.app.features.settings
 
+import com.nuvio.app.features.localvideo.LocalVideoSettings
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -22,6 +23,7 @@ import org.jetbrains.compose.resources.stringResource
 internal fun LazyListScope.downloadsSettingsContent(
     isTablet: Boolean,
 ) {
+    item(key = "local-video-settings") { LocalVideoSettings(isTablet) }
     item {
         val downloadLocationUri by DownloadsSettingsRepository.downloadLocationUri.collectAsStateWithLifecycle()
         val allowMobileData by DownloadsSettingsRepository.allowMobileDataDownloads.collectAsStateWithLifecycle()

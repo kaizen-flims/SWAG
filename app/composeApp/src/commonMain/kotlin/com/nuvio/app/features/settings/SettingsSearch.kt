@@ -124,7 +124,7 @@ internal fun settingsSearchEntries(
     val detailPage = stringResource(Res.string.compose_settings_page_meta_screen)
     val continueWatchingPage = stringResource(Res.string.compose_settings_page_continue_watching)
     val posterStylePage = stringResource(Res.string.compose_settings_page_poster_customization)
-    val downloadsPage = stringResource(Res.string.compose_settings_root_downloads_title)
+    val downloadsPage = stringResource(Res.string.local_video_settings)
     val addonsPage = stringResource(Res.string.compose_settings_page_addons)
     val pluginsPage = stringResource(Res.string.compose_settings_page_plugins)
     val collectionsPage = stringResource(Res.string.collections_header)
@@ -273,6 +273,14 @@ internal fun settingsSearchEntries(
         description = stringResource(Res.string.settings_content_discovery_recent_searches_description),
         pageLabel = contentDiscoveryPage,
         section = stringResource(Res.string.settings_content_discovery_section_search),
+    )
+    addRow(
+        page = SettingsPage.Downloads,
+        key = "local-video-folder",
+        title = stringResource(Res.string.local_video_folder),
+        description = stringResource(Res.string.local_video_folder_description),
+        pageLabel = downloadsPage,
+        section = stringResource(Res.string.local_video_title),
     )
     addRow(
         page = SettingsPage.Downloads,

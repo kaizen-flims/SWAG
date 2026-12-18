@@ -1723,6 +1723,12 @@ internal fun MainAppContent(
                                     }
                                 },
                                 onDownloadsClick = { navController.navigate(DownloadsRoute(downloadsTitle)) },
+                                onLocalVideoPlay = { launch ->
+                                    if (navController.currentRoute is TabsRoute && launch.profileId == activePlaybackProfileId) {
+                                        val launchId = PlayerLaunchStore.put(launch)
+                                        navController.navigate(PlayerRoute(launchId = launchId, title = launch.title))
+                                    }
+                                },
                                 onContinueWatchingClick = onContinueWatchingClick,
                                 onContinueWatchingLongPress = onContinueWatchingLongPress,
                                 onLiveTvChannelClick = onLiveTvChannelClick,

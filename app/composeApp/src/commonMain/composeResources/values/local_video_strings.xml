@@ -1,0 +1,26 @@
+<resources>
+    <string name="library_source_local">Local</string>
+    <string name="local_video_title">Local videos</string>
+    <string name="local_video_settings">Downloads &amp; local videos</string>
+    <string name="local_video_settings_description">Manage downloads and choose a folder for local playback.</string>
+    <string name="local_video_folder">Video folder</string>
+    <string name="local_video_folder_description">Only videos from the folder you choose appear in Library → Local.</string>
+    <string name="local_video_choose">Choose folder</string>
+    <string name="local_video_change">Change folder</string>
+    <string name="local_video_disconnect">Remove folder from Library</string>
+    <string name="local_video_subfolders">Include subfolders</string>
+    <string name="local_video_subfolders_description">Show videos in folders inside the selected folder.</string>
+    <string name="local_video_empty">No videos in this folder</string>
+    <string name="local_video_empty_detail">Add videos here or choose another folder.</string>
+    <string name="local_video_unavailable">Folder unavailable</string>
+    <string name="local_video_reconnect">Check your storage or choose the folder again to restore access.</string>
+    <string name="local_video_partial">Some subfolders could not be read.</string>
+    <string name="local_video_select_failed">Could not open this folder. Choose a readable folder on this device.</string>
+    <string name="local_video_refresh">Refresh videos</string>
+    <string name="local_video_search">Search local videos</string>
+    <string name="local_video_no_matches">No matching videos</string>
+    <plurals name="local_video_count">
+        <item quantity="one">%1$d video</item>
+        <item quantity="other">%1$d videos</item>
+    </plurals>
+</resources>

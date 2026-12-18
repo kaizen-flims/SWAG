@@ -2,7 +2,9 @@ package com.nuvio.app.features.player
 
 import android.content.Context
 import android.graphics.SurfaceTexture
+import android.net.Uri
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.util.Log
 import android.view.Surface
 import android.view.SurfaceControl
@@ -31,6 +33,18 @@ internal abstract class MpvSurfaceView(context: Context, private val vo: String)
     protected val released = AtomicBoolean(false)
     private var destroyJob: Job? = null
     private var surfaceAttached = false
+
+    // mpv loads files asynchronously. Keep the descriptors valid through track changes
+    // and retries, then close them on the same dispatcher after the engine shuts down.
+    private val documents = mutableMapOf<String, ParcelFileDescriptor>()
+
+    protected fun documentSource(url: String): String {
+        val descriptor = documents[url] ?: runCatching {
+            context.contentResolver.openFileDescriptor(Uri.parse(url), "r")
+        }.getOrNull()?.also { documents[url] = it }
+        // Let the usual engine error path handle a file removed after the folder scan.
+        return descriptor?.let { "fd://${it.fd}" } ?: url
+    }
 
     protected abstract fun initOptions()
     protected abstract fun observeProperties()
@@ -95,6 +109,8 @@ internal abstract class MpvSurfaceView(context: Context, private val vo: String)
                 detachSurface()
                 runCatching { mpv.destroy() }.onFailure(::logFailure)
             } finally {
+                documents.values.forEach { runCatching { it.close() } }
+                documents.clear()
                 mpvDispatcher.close()
             }
         }

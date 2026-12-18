@@ -1,5 +1,6 @@
 package com.nuvio.app.features.player
 
+import com.nuvio.app.features.localvideo.saveLocalVideoProgress
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CoroutineScope
@@ -60,7 +61,7 @@ internal val PlayerScreenRuntime.activePlaybackIdentity: String
         ?: activeSourceUrl
 
 internal val PlayerScreenRuntime.shouldTrackWatchProgress: Boolean
-    get() = !isLiveTvPlayback && !parentMetaType.equals("live", ignoreCase = true) &&
+    get() = !isLocalVideo && !isLiveTvPlayback && !parentMetaType.equals("live", ignoreCase = true) &&
         !playerSettingsUiState.privateViewingEnabled && !playbackSnapshot.discExtraPlaying
 
 internal val PlayerScreenRuntime.activePlaybackKey: PlaybackKey
@@ -105,7 +106,7 @@ internal val PlayerScreenRuntime.playbackSession: WatchProgressPlaybackSession
         lastStreamTitle = activeStreamTitle,
         lastStreamSubtitle = activeStreamSubtitle,
         pauseDescription = activePauseDescription,
-        lastSourceUrl = activeSourceUrl.takeUnless { ServerStreams.isServerSourceId(activeProviderAddonId) },
+        lastSourceUrl = activeSourceUrl.takeUnless { isLocalVideo || ServerStreams.isServerSourceId(activeProviderAddonId) },
     )
 
 internal fun PlayerScreenRuntime.currentLaunch(launch: PlayerLaunch): PlayerLaunch {
@@ -385,9 +386,20 @@ internal suspend fun PlayerScreenRuntime.resolveParentalGuideImdbId(): String? {
     )
 }
 
+private fun PlayerScreenRuntime.saveLocalPosition() {
+    if (playerSettingsUiState.privateViewingEnabled || !initialSeekApplied ||
+        playbackSnapshotKey != activePlaybackKey || playbackSnapshot.discExtraPlaying ||
+        (playbackSnapshot.isLoading && !playbackSnapshot.isEnded)
+    ) return
+    saveLocalVideoProgress(
+        profileId, parentMetaId, playbackSnapshot.positionMs, playbackSnapshot.durationMs, playbackSnapshot.isEnded,
+    )
+}
+
 internal fun PlayerScreenRuntime.flushWatchProgress(
     scrobbleAction: TrackingScrobbleAction = TrackingScrobbleAction.STOP,
 ) {
+    if (isLocalVideo) return saveLocalPosition()
     if (!shouldTrackWatchProgress) return
     when (scrobbleAction) {
         TrackingScrobbleAction.PAUSE -> emitTrackingScrobblePause()
@@ -455,10 +467,11 @@ internal fun PlayerScreenRuntime.scheduleProgressSyncAfterSeek() {
 }
 
 internal fun PlayerScreenRuntime.persistPlaybackProgressTick() {
-    if (!shouldTrackWatchProgress) return
+    if (!isLocalVideo && !shouldTrackWatchProgress) return
     val now = WatchProgressClock.nowEpochMs()
     if (now - lastProgressPersistEpochMs < PlaybackProgressPersistIntervalMs) return
     lastProgressPersistEpochMs = now
+    if (isLocalVideo) return saveLocalPosition()
     WatchProgressRepository.upsertPlaybackProgress(
         session = playbackSession,
         snapshot = playbackSnapshot,
