@@ -756,13 +756,14 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
                 scrubbingPositionMs = positionMs
             },
             onScrubFinished = { positionMs ->
+                val controller = manualSeekController()
                 val targetMs = if (isPartyControlLocked) ownSeekTarget(positionMs) else positionMs
-                if (targetMs == null) {
+                if (controller == null || targetMs == null) {
                     isScrubbingTimeline = false
                     scrubbingPositionMs = null
                 } else {
                     finishTimelineScrub(targetMs)
-                    playerController?.seekTo(targetMs)
+                    controller.seekTo(targetMs)
                     scheduleProgressSyncAfterSeek()
                     publishPartyPlayback(positionMs = targetMs)
                 }

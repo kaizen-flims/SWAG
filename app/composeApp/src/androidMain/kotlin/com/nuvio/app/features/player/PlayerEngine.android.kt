@@ -768,9 +768,9 @@ private fun ExoPlayerSurface(
                     exoPlayer.play()
                 },
                 pause = exoPlayer::pause,
-                seekTo = { positionMs -> exoPlayer.seekTo(positionMs.coerceAtLeast(0L)) },
+                seekTo = { positionMs -> exoPlayer.seekIfSupported(positionMs) },
                 seekBy = { offsetMs ->
-                    exoPlayer.seekTo((exoPlayer.currentPosition + offsetMs).coerceAtLeast(0L))
+                    exoPlayer.seekIfSupported(exoPlayer.currentPosition + offsetMs)
                 },
             ),
         )
@@ -1452,6 +1452,7 @@ private fun ExoPlayerSurface(
         onControllerReady(
             autoSyncCoordinator.wrap(object : PlayerEngineController { // AutoSync hook
                 override val playbackEngine = AndroidPlaybackEngine.ExoPlayer
+                override val canSeek: Boolean get() = exoPlayer.isCurrentMediaItemSeekable
 
                 private var lastAppliedVolume: Float? = null
 
@@ -1480,14 +1481,18 @@ private fun ExoPlayerSurface(
                         "ExoPlayer/Android",
                         "control seekTo fromMs=${exoPlayer.currentPosition.coerceAtLeast(0L)} targetMs=$targetMs",
                     )
-                    exoPlayer.seekTo(targetMs)
+                    if (targetMs == 0L && exoPlayer.playbackState == Player.STATE_ENDED) {
+                        exoPlayer.seekTo(0L)
+                    } else {
+                        exoPlayer.seekIfSupported(targetMs)
+                    }
                 }
 
                 override fun seekBy(offsetMs: Long) {
                     val currentMs = exoPlayer.currentPosition.coerceAtLeast(0L)
                     val targetMs = (currentMs + offsetMs).coerceAtLeast(0L)
                     InAppLogger.info("ExoPlayer/Android", "control seekBy offsetMs=$offsetMs fromMs=$currentMs targetMs=$targetMs")
-                    exoPlayer.seekTo(targetMs)
+                    exoPlayer.seekIfSupported(targetMs)
                 }
 
                 override fun retry() {
@@ -2502,7 +2507,7 @@ private class NuvioLibmpvView(
 
     fun seekToMs(positionMs: Long) {
         executeMpv {
-            mpv.command("seek", (positionMs.coerceAtLeast(0L) / 1000.0).toString(), "absolute")
+            mpv.command("seek", (positionMs.coerceAtLeast(0L) / 1000.0).toString(), "absolute+exact")
         }
     }
 
@@ -2810,7 +2815,7 @@ private class NuvioLibmpvView(
 
     fun seekByMs(offsetMs: Long) {
         executeMpv {
-            mpv.command("seek", (offsetMs / 1000.0).toString(), "relative")
+            mpv.command("seek", (offsetMs / 1000.0).toString(), "relative+exact")
         }
     }
 
@@ -3478,6 +3483,13 @@ private fun androidx.media3.common.Tracks.selectedTextTrackOrdinal(): Int {
         }
     }
     return selected
+}
+
+// ProgressiveMediaPeriod coerces every seek to zero when its seek map is unseekable.
+private fun ExoPlayer.seekIfSupported(positionMs: Long) {
+    if (!isCurrentMediaItemSeekable) return
+    val endMs = duration.takeIf { it > 0L } ?: Long.MAX_VALUE
+    seekTo(positionMs.coerceIn(0L, endMs))
 }
 
 private fun ExoPlayer.snapshot(

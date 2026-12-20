@@ -81,7 +81,6 @@ internal enum class PlayerGestureMode {
 
 internal data class PlayerAccumulatedSeekState(
     val direction: PlayerSeekDirection,
-    val baselinePositionMs: Long,
     val amountMs: Long,
 )
 

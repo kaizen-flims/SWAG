@@ -26,6 +26,8 @@ import kotlin.math.abs
 import kotlin.time.TimeSource
 
 internal fun PlayerScreenRuntime.finishTimelineScrub(positionMs: Long) {
+    pendingSeekTarget = positionMs to TimeSource.Monotonic.markNow()
+    accumulatedSeekState = null
     lastManualSkipSeekPositions = playbackSnapshot.positionMs to positionMs
     isScrubbingTimeline = false
     scrubbingPositionMs = positionMs.takeIf { playbackSnapshot.isLoading }
@@ -44,6 +46,12 @@ internal fun PlayerScreenRuntime.updatePlaybackSnapshot(
     }
     playbackSnapshotKey = playbackKey
     playbackSnapshotMark = TimeSource.Monotonic.markNow()
+    // Once the engine acknowledges the jump, the next tap should include elapsed playback.
+    pendingSeekTarget?.let { (targetMs, _) ->
+        if (!snapshot.isLoading && abs(snapshot.positionMs - targetMs) <= 1_000L) {
+            pendingSeekTarget = null
+        }
+    }
     val targetPositionMs = scrubbingPositionMs ?: return true
     if (!isScrubbingTimeline && (
             !snapshot.isLoading || snapshot.isEnded ||

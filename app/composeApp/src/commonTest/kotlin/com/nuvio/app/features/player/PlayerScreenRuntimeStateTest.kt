@@ -377,6 +377,104 @@ class PlayerScreenRuntimeStateTest {
         assertNull(runtime.activeSubtitleExtras?.videoHash, "Old hash must not carry over")
     }
 
+    @Test
+    fun skipAndDoubleTapChainFromThePendingTargetDuringBuffering() = runTest {
+        val controller = SeekRecorder()
+        val runtime = PlayerScreenRuntime(testPlayerScreenArgs()).apply {
+            scope = backgroundScope
+            playerController = controller
+            playbackSnapshot = PlayerPlaybackSnapshot(isLoading = false, positionMs = 600_000L)
+        }
+        runtime.seekBy(10_000L)
+        runtime.updatePlaybackSnapshot(PlayerPlaybackSnapshot(isLoading = true, positionMs = 0L))
+        runtime.handleDoubleTapSeek(PlayerSeekDirection.Forward)
+        runtime.handleDoubleTapSeek(PlayerSeekDirection.Backward)
+        runtime.seekBy(-10_000L)
+        assertEquals(listOf(610_000L, 620_000L, 610_000L, 600_000L), controller.targets)
+    }
+
+    @Test
+    fun confirmedSkipReturnsToThePlaybackClock() = runTest {
+        val controller = SeekRecorder()
+        val runtime = PlayerScreenRuntime(testPlayerScreenArgs()).apply {
+            scope = backgroundScope
+            playerController = controller
+            playbackSnapshot = PlayerPlaybackSnapshot(isLoading = false, positionMs = 100_000L)
+        }
+        runtime.seekBy(10_000L)
+        runtime.updatePlaybackSnapshot(PlayerPlaybackSnapshot(isLoading = false, positionMs = 110_250L))
+        assertNull(runtime.pendingSeekTarget)
+        runtime.handleDoubleTapSeek(PlayerSeekDirection.Backward)
+        assertEquals(listOf(110_000L, 100_250L), controller.targets)
+    }
+
+    @Test
+    fun doubleTapsUseConfiguredStepsAndClampAtBothEnds() = runTest {
+        val controller = SeekRecorder()
+        val runtime = PlayerScreenRuntime(testPlayerScreenArgs()).apply {
+            scope = backgroundScope
+            playerController = controller
+            playerSettingsUiState = playerSettingsUiState.copy(skipForwardSeconds = 15, skipBackwardSeconds = 5)
+            playbackSnapshot = PlayerPlaybackSnapshot(isLoading = false, positionMs = 3_000L, durationMs = 28_000L)
+        }
+        runtime.handleDoubleTapSeek(PlayerSeekDirection.Backward)
+        runtime.handleDoubleTapSeek(PlayerSeekDirection.Forward)
+        runtime.handleDoubleTapSeek(PlayerSeekDirection.Forward)
+        assertEquals(listOf(0L, 15_000L, 28_000L), controller.targets)
+        assertEquals(30_000L, runtime.accumulatedSeekState?.amountMs)
+    }
+
+    @Test
+    fun unavailableSeekNeverSendsACommandOrPublishesAPendingTime() = runTest {
+        val controller = SeekRecorder(canSeek = false)
+        val runtime = PlayerScreenRuntime(testPlayerScreenArgs()).apply {
+            scope = backgroundScope
+            playerController = controller
+            playbackSnapshot = PlayerPlaybackSnapshot(isLoading = false, positionMs = 90_000L)
+        }
+        runtime.seekBy(-10_000L)
+        runtime.handleDoubleTapSeek(PlayerSeekDirection.Forward)
+        assertTrue(controller.targets.isEmpty())
+        assertNull(runtime.pendingSeekTarget)
+        assertNull(runtime.lastManualSkipSeekPositions)
+        assertNull(runtime.seekProgressSyncJob)
+        assertTrue(runtime.gestureFeedback?.messageRes != null)
+    }
+
+    @Test
+    fun loadingWithNoClockCannotTurnARewindIntoARestart() = runTest {
+        val controller = SeekRecorder()
+        val runtime = PlayerScreenRuntime(testPlayerScreenArgs()).apply {
+            scope = backgroundScope
+            playerController = controller
+            playbackSnapshot = PlayerPlaybackSnapshot(isLoading = true, positionMs = 0L)
+        }
+        runtime.handleDoubleTapSeek(PlayerSeekDirection.Backward)
+        runtime.seekBy(10_000L)
+        assertTrue(controller.targets.isEmpty())
+        runtime.finishTimelineScrub(90_000L)
+        runtime.seekBy(-10_000L)
+        assertEquals(listOf(80_000L), controller.targets)
+    }
+
+    private class SeekRecorder(override val canSeek: Boolean = true) : PlayerEngineController {
+        val targets = mutableListOf<Long>()
+        override fun seekTo(positionMs: Long) { targets += positionMs }
+        override fun seekBy(offsetMs: Long) = error("The engine must receive the computed target")
+        override fun play() = Unit
+        override fun pause() = Unit
+        override fun retry() = Unit
+        override fun setPlaybackSpeed(speed: Float) = Unit
+        override fun getAudioTracks() = emptyList<AudioTrack>()
+        override fun getSubtitleTracks() = emptyList<SubtitleTrack>()
+        override fun applyAudioLanguagePreferences(languages: List<String>) = Unit
+        override fun selectAudioTrack(index: Int) = Unit
+        override fun selectSubtitleTrack(index: Int) = Unit
+        override fun setSubtitleUri(url: String) = Unit
+        override fun clearExternalSubtitle() = Unit
+        override fun clearExternalSubtitleAndSelect(trackIndex: Int) = Unit
+    }
+
     private fun testPlayerScreenArgs(subtitleExtras: SubtitleRequestExtras? = null) = PlayerScreenArgs(
         profileId = 1,
         title = "Title",
