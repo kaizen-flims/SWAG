@@ -743,7 +743,10 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
                 null
             },
             onSwitchEngineClick = if (playerController?.playbackEngine != null) {
-                { showSwitchEngineConfirm = true }
+                {
+                    retrySeekPositionMs = null
+                    showSwitchEngineConfirm = true
+                }
             } else {
                 null
             },
@@ -756,8 +759,8 @@ private fun PlayerScreenRuntime.RenderPlayerControls(
                 scrubbingPositionMs = positionMs
             },
             onScrubFinished = { positionMs ->
-                val controller = manualSeekController()
                 val targetMs = if (isPartyControlLocked) ownSeekTarget(positionMs) else positionMs
+                val controller = targetMs?.let { manualSeekController(it) }
                 if (controller == null || targetMs == null) {
                     isScrubbingTimeline = false
                     scrubbingPositionMs = null
@@ -1285,14 +1288,20 @@ private fun PlayerScreenRuntime.RenderPlayerModals() {
         NuvioStatusModal(
             isVisible = showSwitchEngineConfirm,
             title = stringResource(Res.string.player_engine_switch_title, switchEngineTarget.label),
-            message = stringResource(Res.string.player_engine_switch_message),
+            message = retrySeekPositionMs?.let { targetMs ->
+                stringResource(Res.string.player_engine_retry_seek, formatPlaybackTime(targetMs))
+            } ?: stringResource(Res.string.player_engine_switch_message),
             confirmText = stringResource(Res.string.action_switch),
             dismissText = stringResource(Res.string.action_cancel),
             onConfirm = {
                 showSwitchEngineConfirm = false
-                switchPlaybackEngine()
+                switchPlaybackEngine(retrySeekPositionMs)
+                retrySeekPositionMs = null
             },
-            onDismiss = { showSwitchEngineConfirm = false },
+            onDismiss = {
+                showSwitchEngineConfirm = false
+                retrySeekPositionMs = null
+            },
         )
     }
 }

@@ -214,15 +214,24 @@ internal fun PlayerScreenRuntime.seekBy(offsetMs: Long) {
     }
 }
 
-internal fun PlayerScreenRuntime.manualSeekController(): PlayerEngineController? {
+internal fun PlayerScreenRuntime.manualSeekController(targetMs: Long): PlayerEngineController? {
+    streamSeekCheck = null
     val controller = playerController ?: return null
-    if (controller.canSeek) return controller
+    if (controller.canSeek) {
+        if (targetMs >= 5_000L && playbackSnapshot.positionMs >= 5_000L && canRetryStreamSeek()) {
+            streamSeekCheck = StreamSeekCheck(targetMs, activePlaybackKey)
+        }
+        return controller
+    }
+    if (targetMs > 0L && !playbackSnapshot.isLoading && canRetryStreamSeek()) {
+        offerSeekRetry(targetMs)
+        return null
+    }
     showGestureFeedback(GestureFeedbackState(messageRes = Res.string.compose_player_seek_unavailable))
     return null
 }
 
 private fun PlayerScreenRuntime.skipFromCurrentPosition(offsetMs: Long): Boolean {
-    val controller = manualSeekController() ?: return false
     // Both controls must use the same target while the engine is still reporting the old clock.
     val pendingMs = pendingSeekTarget
         ?.takeIf { (_, mark) -> mark.elapsedNow() < PendingSeekWindow }
@@ -232,6 +241,7 @@ private fun PlayerScreenRuntime.skipFromCurrentPosition(offsetMs: Long): Boolean
     val endMs = playbackSnapshot.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
     val requestedMs = (fromMs + offsetMs).coerceIn(0L, endMs)
     val targetMs = if (isPartyControlLocked) ownSeekTarget(requestedMs) ?: return false else requestedMs
+    val controller = manualSeekController(targetMs) ?: return false
     lastManualSkipSeekPositions = fromMs to targetMs
     pendingSeekTarget = targetMs to TimeSource.Monotonic.markNow()
     controller.seekTo(targetMs)
@@ -421,12 +431,12 @@ internal fun PlayerScreenRuntime.rememberSurfaceGestureCallbacks(): PlayerSurfac
         currentPositionMs = remember(this) { derivedStateOf { playbackSnapshot.positionMs.coerceAtLeast(0L) } },
         currentDurationMs = remember(this) { derivedStateOf { playbackSnapshot.durationMs } },
         commitHorizontalSeek = rememberUpdatedState { requestedPositionMs: Long ->
-            val controller = manualSeekController() ?: return@rememberUpdatedState
             val targetPositionMs = if (isPartyControlLocked) {
                 ownSeekTarget(requestedPositionMs) ?: return@rememberUpdatedState
             } else {
                 requestedPositionMs
             }
+            val controller = manualSeekController(targetPositionMs) ?: return@rememberUpdatedState
             val fromPositionMs = playbackSnapshot.positionMs.coerceAtLeast(0L)
             lastManualSkipSeekPositions = playbackSnapshot.positionMs to targetPositionMs
             pendingSeekTarget = targetPositionMs to TimeSource.Monotonic.markNow()

@@ -23,7 +23,60 @@ import nuvio.composeapp.generated.resources.Res
 import nuvio.composeapp.generated.resources.player_engine_switching_automatic_message
 import nuvio.composeapp.generated.resources.player_engine_switching_manual_message
 import kotlin.math.abs
+import kotlin.time.TimeMark
 import kotlin.time.TimeSource
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+
+// Some streams advertise seeking but return the first frames after the seek.
+internal class StreamSeekCheck(
+    val targetMs: Long,
+    val key: PlaybackKey,
+    val started: TimeMark = TimeSource.Monotonic.markNow(),
+) {
+    var firstZero: TimeMark? = null
+}
+
+internal fun PlayerScreenRuntime.canRetryStreamSeek(): Boolean =
+    playerController?.playbackEngine == AndroidPlaybackEngine.ExoPlayer &&
+        !isLocalVideo && !isLiveTvPlayback && !parentMetaType.equals("live", ignoreCase = true) &&
+        playbackSnapshot.castDeviceName == null && playbackSnapshot.discTitles.isEmpty() &&
+        !isPartySynced && initialSeekApplied
+
+internal fun PlayerScreenRuntime.offerSeekRetry(targetMs: Long) {
+    retrySeekPositionMs = targetMs
+    showSwitchEngineConfirm = true
+}
+
+private fun PlayerScreenRuntime.interceptRestart(snapshot: PlayerPlaybackSnapshot): Boolean {
+    val check = streamSeekCheck ?: return false
+    if (check.key != activePlaybackKey || check.started.elapsedNow() > 15.seconds ||
+        snapshot.isEnded || snapshot.castDeviceName != null || snapshot.discTitles.isNotEmpty() ||
+        isScrubbingTimeline || !canRetryStreamSeek()
+    ) {
+        streamSeekCheck = null
+        return false
+    }
+    if (snapshot.isLoading || snapshot.positionMs > 1_500L) {
+        check.firstZero = null
+        // ExoPlayer may publish the requested position before the stream actually responds.
+        if (!snapshot.isLoading && check.started.elapsedNow() > 1.seconds) streamSeekCheck = null
+        return snapshot.isLoading && snapshot.positionMs <= 1_500L
+    }
+    // Wait for a second stable reading. Never flush a transient zero into watch history.
+    val firstZero = check.firstZero
+    if (firstZero == null) {
+        check.firstZero = TimeSource.Monotonic.markNow()
+        return true
+    }
+    if (firstZero.elapsedNow() < 250.milliseconds) return true
+    streamSeekCheck = null
+    pendingSeekTarget = null
+    seekProgressSyncJob?.cancel()
+    if (maybeFailoverPlaybackEngine(AndroidPlaybackEngine.ExoPlayer, check.targetMs)) return true
+    offerSeekRetry(check.targetMs)
+    return false
+}
 
 internal fun PlayerScreenRuntime.finishTimelineScrub(positionMs: Long) {
     pendingSeekTarget = positionMs to TimeSource.Monotonic.markNow()
@@ -37,7 +90,7 @@ internal fun PlayerScreenRuntime.updatePlaybackSnapshot(
     snapshot: PlayerPlaybackSnapshot,
     playbackKey: PlaybackKey = activePlaybackKey,
 ): Boolean {
-    if (playbackKey != activePlaybackKey) return false
+    if (playbackKey != activePlaybackKey || interceptRestart(snapshot)) return false
     val reported = if (partyRateNudge != null) snapshot.copy(playbackSpeed = partyBaseRate()) else snapshot
     playbackSnapshot = if (reported.durationMs <= 0L && playbackSnapshotKey == playbackKey) {
         reported.copy(durationMs = playbackSnapshot.durationMs)
@@ -490,11 +543,11 @@ internal fun PlayerScreenRuntime.persistPlaybackProgressTick() {
 internal val AndroidPlaybackEngine.switchTarget: AndroidPlaybackEngine
     get() = if (this == AndroidPlaybackEngine.Libmpv) AndroidPlaybackEngine.ExoPlayer else AndroidPlaybackEngine.Libmpv
 
-internal fun PlayerScreenRuntime.switchPlaybackEngine() {
+internal fun PlayerScreenRuntime.switchPlaybackEngine(retryPositionMs: Long? = null) {
     val target = playerController?.playbackEngine?.switchTarget ?: return
     flushWatchProgress()
     if (initialSeekApplied) {
-        activeInitialPositionMs = playbackSnapshot.itemPositionMs.coerceAtLeast(0L)
+        activeInitialPositionMs = retryPositionMs ?: playbackSnapshot.itemPositionMs.coerceAtLeast(0L)
         activeInitialProgressFraction = null
     }
     // Capture the current track selection so it can be restored on the new engine.
@@ -521,6 +574,7 @@ internal fun PlayerScreenRuntime.switchPlaybackEngine() {
  */
 internal fun PlayerScreenRuntime.maybeFailoverPlaybackEngine(
     resolvedAutoEngine: AndroidPlaybackEngine?,
+    retryPositionMs: Long? = null,
 ): Boolean {
     if (!playerSettingsUiState.autoSwitchPlaybackEngineOnError) return false
     if (engineFailoverDisarmed) return false
@@ -541,7 +595,7 @@ internal fun PlayerScreenRuntime.maybeFailoverPlaybackEngine(
     engineFailoverSourceIdentity = sourceIdentity
     flushWatchProgress()
     if (initialSeekApplied) {
-        activeInitialPositionMs = playbackSnapshot.itemPositionMs.coerceAtLeast(0L)
+        activeInitialPositionMs = retryPositionMs ?: playbackSnapshot.itemPositionMs.coerceAtLeast(0L)
         activeInitialProgressFraction = null
     }
     // Capture the current track selection so it can be restored on the new engine.
