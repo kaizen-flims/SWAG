@@ -205,27 +205,50 @@ internal fun PlayerScreenRuntime.setPlaybackPlaying(playing: Boolean) {
 }
 
 internal fun PlayerScreenRuntime.seekBy(offsetMs: Long) {
-    val fromMs = pendingSeekTarget
-        ?.takeIf { (_, mark) -> mark.elapsedNow() < PendingSeekWindow }
-        ?.first
-        ?: currentPlaybackPositionMs()
-    val fromPositionMs = fromMs.coerceAtLeast(0L)
-    val requestedMs = (fromMs + offsetMs).coerceAtLeast(0L)
-        .let { if (playbackSnapshot.durationMs > 0L) it.coerceAtMost(playbackSnapshot.durationMs) else it }
-    val targetMs = if (isPartyControlLocked) ownSeekTarget(requestedMs) ?: return else requestedMs
-    lastManualSkipSeekPositions = fromMs to targetMs
-    pendingSeekTarget = targetMs to TimeSource.Monotonic.markNow()
-    if (isPartySynced) playerController?.seekTo(targetMs) else playerController?.seekBy(offsetMs)
-    scheduleProgressSyncAfterSeek()
-    publishPartyPlayback(positionMs = targetMs)
+    if (!skipFromCurrentPosition(offsetMs)) return
+    accumulatedSeekState = null
     controlsVisible = true
     when {
         offsetMs > 0L -> showSeekFeedback(PlayerSeekDirection.Forward, offsetMs)
-        offsetMs < 0L -> {
-            showSeekFeedback(PlayerSeekDirection.Backward, abs(offsetMs))
-            notifyRewindOccurred(fromPositionMs)
-        }
+        offsetMs < 0L -> showSeekFeedback(PlayerSeekDirection.Backward, abs(offsetMs))
     }
+}
+
+internal fun PlayerScreenRuntime.manualSeekController(targetMs: Long): PlayerEngineController? {
+    streamSeekCheck = null
+    val controller = playerController ?: return null
+    if (controller.canSeek) {
+        if (targetMs >= 5_000L && playbackSnapshot.positionMs >= 5_000L && canRetryStreamSeek()) {
+            streamSeekCheck = StreamSeekCheck(targetMs, activePlaybackKey)
+        }
+        return controller
+    }
+    if (targetMs > 0L && !playbackSnapshot.isLoading && canRetryStreamSeek()) {
+        offerSeekRetry(targetMs)
+        return null
+    }
+    showGestureFeedback(GestureFeedbackState(messageRes = Res.string.compose_player_seek_unavailable))
+    return null
+}
+
+private fun PlayerScreenRuntime.skipFromCurrentPosition(offsetMs: Long): Boolean {
+    // Both controls must use the same target while the engine is still reporting the old clock.
+    val pendingMs = pendingSeekTarget
+        ?.takeIf { (_, mark) -> mark.elapsedNow() < PendingSeekWindow }
+        ?.first
+    if (pendingMs == null && playbackSnapshot.isLoading && playbackSnapshot.positionMs <= 0L) return false
+    val fromMs = pendingMs ?: currentPlaybackPositionMs().coerceAtLeast(0L)
+    val endMs = playbackSnapshot.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+    val requestedMs = (fromMs + offsetMs).coerceIn(0L, endMs)
+    val targetMs = if (isPartyControlLocked) ownSeekTarget(requestedMs) ?: return false else requestedMs
+    val controller = manualSeekController(targetMs) ?: return false
+    lastManualSkipSeekPositions = fromMs to targetMs
+    pendingSeekTarget = targetMs to TimeSource.Monotonic.markNow()
+    controller.seekTo(targetMs)
+    scheduleProgressSyncAfterSeek()
+    publishPartyPlayback(positionMs = targetMs)
+    if (targetMs < fromMs) notifyRewindOccurred(fromMs)
+    return true
 }
 
 /**
@@ -254,37 +277,14 @@ internal fun PlayerScreenRuntime.skipStepMs(direction: PlayerSeekDirection): Lon
 
 internal fun PlayerScreenRuntime.handleDoubleTapSeek(direction: PlayerSeekDirection) {
     val stepMs = skipStepMs(direction)
-    val currentPositionMs = playbackSnapshot.positionMs.coerceAtLeast(0L)
-    val currentSeekState = accumulatedSeekState
-    val nextState = if (currentSeekState?.direction == direction) {
-        currentSeekState.copy(amountMs = currentSeekState.amountMs + stepMs)
-    } else {
-        PlayerAccumulatedSeekState(
-            direction = direction,
-            baselinePositionMs = currentPositionMs,
-            amountMs = stepMs,
-        )
-    }
-    val maxDurationMs = playbackSnapshot.durationMs.takeIf { it > 0L }
-    val requestedPositionMs = when (direction) {
-        PlayerSeekDirection.Backward -> {
-            (nextState.baselinePositionMs - nextState.amountMs).coerceAtLeast(0L)
-        }
-        PlayerSeekDirection.Forward -> {
-            val unclamped = nextState.baselinePositionMs + nextState.amountMs
-            maxDurationMs?.let { unclamped.coerceAtMost(it) } ?: unclamped
-        }
-    }
-    val targetPositionMs = if (isPartyControlLocked) ownSeekTarget(requestedPositionMs) ?: return else requestedPositionMs
-    accumulatedSeekState = nextState
-    lastManualSkipSeekPositions = currentPositionMs to targetPositionMs
-    playerController?.seekTo(targetPositionMs)
-    scheduleProgressSyncAfterSeek()
-    publishPartyPlayback(positionMs = targetPositionMs)
-    showSeekFeedback(direction, nextState.amountMs)
-    if (direction == PlayerSeekDirection.Backward) {
-        notifyRewindOccurred(nextState.baselinePositionMs)
-    }
+    val offsetMs = if (direction == PlayerSeekDirection.Backward) -stepMs else stepMs
+    if (!skipFromCurrentPosition(offsetMs)) return
+
+    // Accumulate only the feedback label. The engine already received each individual step.
+    val previous = accumulatedSeekState?.takeIf { it.direction == direction }
+    val amountMs = (previous?.amountMs ?: 0L) + stepMs
+    accumulatedSeekState = PlayerAccumulatedSeekState(direction, amountMs)
+    showSeekFeedback(direction, amountMs)
 
     accumulatedSeekResetJob?.cancel()
     accumulatedSeekResetJob = scope.launch {
@@ -436,9 +436,12 @@ internal fun PlayerScreenRuntime.rememberSurfaceGestureCallbacks(): PlayerSurfac
             } else {
                 requestedPositionMs
             }
+            val controller = manualSeekController(targetPositionMs) ?: return@rememberUpdatedState
             val fromPositionMs = playbackSnapshot.positionMs.coerceAtLeast(0L)
             lastManualSkipSeekPositions = playbackSnapshot.positionMs to targetPositionMs
-            playerController?.seekTo(targetPositionMs)
+            pendingSeekTarget = targetPositionMs to TimeSource.Monotonic.markNow()
+            accumulatedSeekState = null
+            controller.seekTo(targetPositionMs)
             scheduleProgressSyncAfterSeek()
             publishPartyPlayback(positionMs = targetPositionMs)
             if (targetPositionMs < fromPositionMs) {

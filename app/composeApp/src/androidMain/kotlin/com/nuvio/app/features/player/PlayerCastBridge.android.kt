@@ -516,6 +516,7 @@ private open class PlayerCastAwareController(
     private val base: PlayerEngineController,
     private val bridge: PlayerCastBridge,
 ) : PlayerEngineController by base {
+    override val canSeek: Boolean get() = bridge.isCasting || base.canSeek
 
     override fun play() {
         if (!bridge.play()) base.play()

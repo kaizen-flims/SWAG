@@ -6,6 +6,8 @@ import androidx.compose.ui.Modifier
 import com.nuvio.app.features.streams.StreamsUiState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.test.runTest
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -375,6 +377,183 @@ class PlayerScreenRuntimeStateTest {
         assertEquals("NewFile.mkv", runtime.activeSubtitleExtras?.filename)
         assertEquals(999L, runtime.activeSubtitleExtras?.videoSize)
         assertNull(runtime.activeSubtitleExtras?.videoHash, "Old hash must not carry over")
+    }
+
+    @Test
+    fun skipAndDoubleTapChainFromThePendingTargetDuringBuffering() = runTest {
+        val controller = SeekRecorder()
+        val runtime = PlayerScreenRuntime(testPlayerScreenArgs()).apply {
+            scope = backgroundScope
+            playerController = controller
+            playbackSnapshot = PlayerPlaybackSnapshot(isLoading = false, positionMs = 600_000L)
+        }
+        runtime.seekBy(10_000L)
+        runtime.updatePlaybackSnapshot(PlayerPlaybackSnapshot(isLoading = true, positionMs = 0L))
+        runtime.handleDoubleTapSeek(PlayerSeekDirection.Forward)
+        runtime.handleDoubleTapSeek(PlayerSeekDirection.Backward)
+        runtime.seekBy(-10_000L)
+        assertEquals(listOf(610_000L, 620_000L, 610_000L, 600_000L), controller.targets)
+    }
+
+    @Test
+    fun confirmedSkipReturnsToThePlaybackClock() = runTest {
+        val controller = SeekRecorder()
+        val runtime = PlayerScreenRuntime(testPlayerScreenArgs()).apply {
+            scope = backgroundScope
+            playerController = controller
+            playbackSnapshot = PlayerPlaybackSnapshot(isLoading = false, positionMs = 100_000L)
+        }
+        runtime.seekBy(10_000L)
+        runtime.updatePlaybackSnapshot(PlayerPlaybackSnapshot(isLoading = false, positionMs = 110_250L))
+        assertNull(runtime.pendingSeekTarget)
+        runtime.handleDoubleTapSeek(PlayerSeekDirection.Backward)
+        assertEquals(listOf(110_000L, 100_250L), controller.targets)
+    }
+
+    @Test
+    fun doubleTapsUseConfiguredStepsAndClampAtBothEnds() = runTest {
+        val controller = SeekRecorder()
+        val runtime = PlayerScreenRuntime(testPlayerScreenArgs()).apply {
+            scope = backgroundScope
+            playerController = controller
+            playerSettingsUiState = playerSettingsUiState.copy(skipForwardSeconds = 15, skipBackwardSeconds = 5)
+            playbackSnapshot = PlayerPlaybackSnapshot(isLoading = false, positionMs = 3_000L, durationMs = 28_000L)
+        }
+        runtime.handleDoubleTapSeek(PlayerSeekDirection.Backward)
+        runtime.handleDoubleTapSeek(PlayerSeekDirection.Forward)
+        runtime.handleDoubleTapSeek(PlayerSeekDirection.Forward)
+        assertEquals(listOf(0L, 15_000L, 28_000L), controller.targets)
+        assertEquals(30_000L, runtime.accumulatedSeekState?.amountMs)
+    }
+
+    @Test
+    fun unavailableSeekNeverSendsACommandOrPublishesAPendingTime() = runTest {
+        val controller = SeekRecorder(canSeek = false)
+        val runtime = PlayerScreenRuntime(testPlayerScreenArgs()).apply {
+            scope = backgroundScope
+            playerController = controller
+            playbackSnapshot = PlayerPlaybackSnapshot(isLoading = false, positionMs = 90_000L)
+        }
+        runtime.seekBy(-10_000L)
+        runtime.handleDoubleTapSeek(PlayerSeekDirection.Forward)
+        assertTrue(controller.targets.isEmpty())
+        assertNull(runtime.pendingSeekTarget)
+        assertNull(runtime.lastManualSkipSeekPositions)
+        assertNull(runtime.seekProgressSyncJob)
+        assertTrue(runtime.gestureFeedback?.messageRes != null)
+    }
+
+    @Test
+    fun loadingWithNoClockCannotTurnARewindIntoARestart() = runTest {
+        val controller = SeekRecorder()
+        val runtime = PlayerScreenRuntime(testPlayerScreenArgs()).apply {
+            scope = backgroundScope
+            playerController = controller
+            playbackSnapshot = PlayerPlaybackSnapshot(isLoading = true, positionMs = 0L)
+        }
+        runtime.handleDoubleTapSeek(PlayerSeekDirection.Backward)
+        runtime.seekBy(10_000L)
+        assertTrue(controller.targets.isEmpty())
+        runtime.finishTimelineScrub(90_000L)
+        runtime.seekBy(-10_000L)
+        assertEquals(listOf(80_000L), controller.targets)
+    }
+
+    private fun streamRuntime(canSeek: Boolean = true) = PlayerScreenRuntime(testPlayerScreenArgs()).apply {
+        playerController = SeekRecorder(canSeek, AndroidPlaybackEngine.ExoPlayer)
+        playerSettingsUiState = playerSettingsUiState.copy(
+            autoSwitchPlaybackEngineOnError = true,
+            privateViewingEnabled = true,
+        )
+        playbackSnapshot = PlayerPlaybackSnapshot(isLoading = false, positionMs = 600_000L, durationMs = 7_200_000L)
+    }
+
+    @Test
+    fun timelineRetryUsesTheSelectedTimeWhenTheEngineCannotSeek() = runTest {
+        val runtime = streamRuntime(canSeek = false).apply { scope = backgroundScope }
+        assertNull(runtime.manualSeekController(900_000L))
+        assertTrue(runtime.showSwitchEngineConfirm)
+        assertNull(runtime.playbackEngineOverride)
+        assertEquals(900_000L, runtime.retrySeekPositionMs)
+        runtime.switchPlaybackEngine(runtime.retrySeekPositionMs)
+        assertEquals(AndroidPlaybackEngine.Libmpv, runtime.playbackEngineOverride)
+        assertEquals(900_000L, runtime.activeInitialPositionMs)
+    }
+
+    @Test
+    fun skipThatActuallyRestartsUsesTheRequestedTimeOnTheAlternateEngine() = runTest {
+        val runtime = streamRuntime().apply { scope = backgroundScope }
+        runtime.handleDoubleTapSeek(PlayerSeekDirection.Forward)
+        val key = runtime.activePlaybackKey
+        val zero = PlayerPlaybackSnapshot(isLoading = false, isPlaying = true, positionMs = 0L)
+        assertFalse(runtime.updatePlaybackSnapshot(zero))
+        assertEquals(600_000L, runtime.playbackSnapshot.positionMs)
+        runtime.streamSeekCheck!!.firstZero = TimeSource.Monotonic.markNow() - 300.milliseconds
+        assertFalse(runtime.updatePlaybackSnapshot(zero.copy(positionMs = 350L)))
+        assertEquals(AndroidPlaybackEngine.Libmpv, runtime.playbackEngineOverride)
+        assertEquals(610_000L, runtime.activeInitialPositionMs)
+        assertFalse(runtime.updatePlaybackSnapshot(zero, key))
+        assertNull(runtime.streamSeekCheck)
+    }
+
+    @Test
+    fun transientZeroAndIntentionalRewindDoNotChangeEngines() = runTest {
+        val runtime = streamRuntime().apply { scope = backgroundScope }
+        runtime.seekBy(-10_000L)
+        val zero = PlayerPlaybackSnapshot(isLoading = false, positionMs = 0L)
+        runtime.updatePlaybackSnapshot(zero.copy(isLoading = true))
+        assertNull(runtime.streamSeekCheck!!.firstZero)
+        runtime.updatePlaybackSnapshot(zero)
+        runtime.updatePlaybackSnapshot(zero.copy(positionMs = 590_000L))
+        assertNull(runtime.streamSeekCheck?.firstZero)
+        runtime.manualSeekController(0L)?.seekTo(0L)
+        assertTrue(runtime.updatePlaybackSnapshot(zero))
+        assertNull(runtime.streamSeekCheck)
+        assertNull(runtime.playbackEngineOverride)
+        assertFalse(runtime.showSwitchEngineConfirm)
+    }
+
+    @Test
+    fun disabledAutomaticSwitchOffersRetryAndANewSourceDiscardsTheCheck() = runTest {
+        val runtime = streamRuntime().apply {
+            scope = backgroundScope
+            playerSettingsUiState = playerSettingsUiState.copy(autoSwitchPlaybackEngineOnError = false)
+        }
+        runtime.seekBy(10_000L)
+        val zero = PlayerPlaybackSnapshot(isLoading = false, positionMs = 0L)
+        runtime.streamSeekCheck!!.firstZero = TimeSource.Monotonic.markNow() - 300.milliseconds
+        runtime.updatePlaybackSnapshot(zero)
+        assertTrue(runtime.showSwitchEngineConfirm)
+        assertEquals(610_000L, runtime.retrySeekPositionMs)
+        assertNull(runtime.playbackEngineOverride)
+
+        val next = streamRuntime().apply { scope = backgroundScope }
+        next.seekBy(-10_000L)
+        next.activeSourceUrl = "https://example.com/next.mp4"
+        assertTrue(next.updatePlaybackSnapshot(zero))
+        assertNull(next.streamSeekCheck)
+        assertNull(next.playbackEngineOverride)
+    }
+
+    private class SeekRecorder(
+        override val canSeek: Boolean = true,
+        override val playbackEngine: AndroidPlaybackEngine? = null,
+    ) : PlayerEngineController {
+        val targets = mutableListOf<Long>()
+        override fun seekTo(positionMs: Long) { targets += positionMs }
+        override fun seekBy(offsetMs: Long) = error("The engine must receive the computed target")
+        override fun play() = Unit
+        override fun pause() = Unit
+        override fun retry() = Unit
+        override fun setPlaybackSpeed(speed: Float) = Unit
+        override fun getAudioTracks() = emptyList<AudioTrack>()
+        override fun getSubtitleTracks() = emptyList<SubtitleTrack>()
+        override fun applyAudioLanguagePreferences(languages: List<String>) = Unit
+        override fun selectAudioTrack(index: Int) = Unit
+        override fun selectSubtitleTrack(index: Int) = Unit
+        override fun setSubtitleUri(url: String) = Unit
+        override fun clearExternalSubtitle() = Unit
+        override fun clearExternalSubtitleAndSelect(trackIndex: Int) = Unit
     }
 
     private fun testPlayerScreenArgs(subtitleExtras: SubtitleRequestExtras? = null) = PlayerScreenArgs(

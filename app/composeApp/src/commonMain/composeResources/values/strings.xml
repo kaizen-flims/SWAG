@@ -483,6 +483,7 @@
     <string name="compose_player_seek_back_10">Seek backward 10 seconds</string>
     <string name="compose_player_seek_delta_backward">-%1$ds</string>
     <string name="compose_player_seek_delta_forward">+%1$ds</string>
+    <string name="compose_player_seek_unavailable">Seeking is unavailable for this video right now.</string>
     <string name="compose_player_seek_feedback_backward">-%1$ds</string>
     <string name="compose_player_seek_feedback_forward">+%1$ds</string>
     <string name="compose_player_seek_forward_10">Seek forward 10 seconds</string>
@@ -2915,6 +2916,7 @@
     <string name="player_engine_switching_manual_message">Switching to %1$s...</string>
     <string name="player_engine_switching_automatic_message">Playback failed – switching to %1$s...</string>
     <string name="player_engine_switch_title">Switch to %1$s?</string>
+    <string name="player_engine_retry_seek">This stream couldn’t jump to %1$s. Try that position in the other player? The video will reload.</string>
     <string name="player_engine_switch_message">The video will reload from where you are.</string>
     <string name="stream_info_section_source">SOURCE</string>
     <string name="stream_info_section_video">VIDEO</string>

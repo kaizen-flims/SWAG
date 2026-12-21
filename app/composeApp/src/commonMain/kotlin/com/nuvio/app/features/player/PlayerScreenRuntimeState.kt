@@ -221,6 +221,8 @@ internal class PlayerScreenRuntime(
     var chaptersLoadedForSourceUrl: String? = null
     var showSubmitIntroModal by mutableStateOf(false)
     var showSwitchEngineConfirm by mutableStateOf(false)
+    var retrySeekPositionMs by mutableStateOf<Long?>(null)
+    var streamSeekCheck: StreamSeekCheck? = null
     var submitIntroSegmentType by mutableStateOf("intro")
     var submitIntroStartTimeStr by mutableStateOf("00:00")
     var submitIntroEndTimeStr by mutableStateOf("00:00")
@@ -329,7 +331,7 @@ internal class PlayerScreenRuntime(
     var autoSubtitleMuteActivationJob by mutableStateOf<Job?>(null)
 
     val isAnyOverlayVisible: Boolean
-        get() = showAudioModal ||
+        get() = showSwitchEngineConfirm || showAudioModal ||
             showSubtitleModal ||
             showVideoSettingsModal ||
             showStreamInfoModal ||
