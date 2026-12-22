@@ -39,7 +39,7 @@ internal class StreamSeekCheck(
 
 internal fun PlayerScreenRuntime.canRetryStreamSeek(): Boolean =
     playerController?.playbackEngine == AndroidPlaybackEngine.ExoPlayer &&
-        !isLocalVideo && !isLiveTvPlayback && !parentMetaType.equals("live", ignoreCase = true) &&
+        !isLiveTvPlayback && !parentMetaType.equals("live", ignoreCase = true) &&
         playbackSnapshot.castDeviceName == null && playbackSnapshot.discTitles.isEmpty() &&
         !isPartySynced && initialSeekApplied
 
@@ -73,9 +73,65 @@ private fun PlayerScreenRuntime.interceptRestart(snapshot: PlayerPlaybackSnapsho
     streamSeekCheck = null
     pendingSeekTarget = null
     seekProgressSyncJob?.cancel()
+    if (tryAutoSeekabilitySwitch(snapshot, requestedPositionMs = check.targetMs, confirmedRestart = true)) return true
     if (maybeFailoverPlaybackEngine(AndroidPlaybackEngine.ExoPlayer, check.targetMs)) return true
     offerSeekRetry(check.targetMs)
     return false
+}
+
+/**
+ * A confirmed unseekable ExoPlayer timeline changes Auto's choice for this source only.
+ * Live, cast and disc sessions keep their existing playback paths. The error fallback
+ * budget is shared so a libmpv error cannot bounce straight back to ExoPlayer.
+ */
+internal fun PlayerScreenRuntime.tryAutoSeekabilitySwitch(
+    snapshot: PlayerPlaybackSnapshot,
+    requestedPositionMs: Long? = null,
+    confirmedRestart: Boolean = false,
+): Boolean {
+    val controller = playerController ?: return false
+    if (playerSettingsUiState.androidPlaybackEngine != AndroidPlaybackEngine.Auto ||
+        controller.playbackEngine != AndroidPlaybackEngine.ExoPlayer ||
+        playbackEngineOverride != null || engineFailoverDisarmed ||
+        engineFailoverSourceIdentity == activePlaybackIdentity ||
+        snapshot.isLoading || snapshot.isEnded || isLiveTvPlayback ||
+        parentMetaType.equals("live", ignoreCase = true) ||
+        snapshot.castDeviceName != null || snapshot.discTitles.isNotEmpty() ||
+        isPartySynced || !isControllerOnActivePlayback() ||
+        (!confirmedRestart && controller.autoSeekability != false)
+    ) return false
+
+    // A pending resume offset may have been supplied to ExoPlayer even though it
+    // cannot seek. Keep it until playback has genuinely started at a valid time.
+    val keepInitialResume = !initialLoadCompleted || !initialSeekApplied ||
+        (snapshot.positionMs <= 1_500L && playbackSnapshot.positionMs <= 1_500L &&
+            (activeInitialPositionMs > 1_500L || (activeInitialProgressFraction ?: 0f) > 0f))
+    val pendingPositionMs = streamSeekCheck?.takeIf { it.key == activePlaybackKey }?.targetMs
+    val hasInitialResume = activeInitialPositionMs > 0L || (activeInitialProgressFraction ?: 0f) > 0f
+    val resumePositionMs = requestedPositionMs ?: pendingPositionMs
+        ?: if (keepInitialResume && hasInitialResume) null else snapshot.itemPositionMs.coerceAtLeast(0L)
+    if (resumePositionMs != null) {
+        activeInitialPositionMs = resumePositionMs.coerceAtLeast(0L)
+        activeInitialProgressFraction = null
+    }
+    if (initialLoadCompleted && initialSeekApplied && playbackSnapshotKey == activePlaybackKey &&
+        playbackSnapshot.positionMs > 0L
+    ) flushWatchProgress()
+    seekProgressSyncJob?.cancel()
+    pendingSeekTarget = null
+    streamSeekCheck = null
+    seekabilitySwitchPlayWhenReady = shouldPlay
+    engineFailoverTriggered = true
+    engineFailoverSourceIdentity = activePlaybackIdentity
+    rememberCurrentTrackPreferenceForEngineSwitch(AndroidPlaybackEngine.Libmpv)
+    playbackEngineOverride = AndroidPlaybackEngine.Libmpv
+    showGestureFeedback(
+        GestureFeedbackState(
+            messageRes = Res.string.player_engine_switching_manual_message,
+            messageArgs = listOf(AndroidPlaybackEngine.Libmpv.label),
+        ),
+    )
+    return true
 }
 
 internal fun PlayerScreenRuntime.finishTimelineScrub(positionMs: Long) {
@@ -90,7 +146,7 @@ internal fun PlayerScreenRuntime.updatePlaybackSnapshot(
     snapshot: PlayerPlaybackSnapshot,
     playbackKey: PlaybackKey = activePlaybackKey,
 ): Boolean {
-    if (playbackKey != activePlaybackKey || interceptRestart(snapshot)) return false
+    if (playbackKey != activePlaybackKey || tryAutoSeekabilitySwitch(snapshot) || interceptRestart(snapshot)) return false
     val reported = if (partyRateNudge != null) snapshot.copy(playbackSpeed = partyBaseRate()) else snapshot
     playbackSnapshot = if (reported.durationMs <= 0L && playbackSnapshotKey == playbackKey) {
         reported.copy(durationMs = playbackSnapshot.durationMs)
@@ -209,6 +265,7 @@ internal fun PlayerScreenRuntime.resetIdentityStateIfNeeded() {
         engineFailoverTriggered = false
         engineFailoverDisarmed = false
         engineFailoverSourceIdentity = null
+        seekabilitySwitchPlayWhenReady = null
         playbackEngineOverride = null
         autoFetchedAddonSubtitlesForKey = null
     }
@@ -216,7 +273,8 @@ internal fun PlayerScreenRuntime.resetIdentityStateIfNeeded() {
     val identity = activePlaybackKey
     if (lastResetPlaybackIdentity != identity) {
         lastResetPlaybackIdentity = identity
-        shouldPlay = true
+        shouldPlay = seekabilitySwitchPlayWhenReady ?: true
+        seekabilitySwitchPlayWhenReady = null
         initialLoadCompleted = false
         speedBoostRestoreSpeed = null
         isHoldToSpeedGestureActive = false

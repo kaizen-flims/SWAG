@@ -462,6 +462,7 @@ class PlayerScreenRuntimeStateTest {
     private fun streamRuntime(canSeek: Boolean = true) = PlayerScreenRuntime(testPlayerScreenArgs()).apply {
         playerController = SeekRecorder(canSeek, AndroidPlaybackEngine.ExoPlayer)
         playerSettingsUiState = playerSettingsUiState.copy(
+            androidPlaybackEngine = AndroidPlaybackEngine.ExoPlayer,
             autoSwitchPlaybackEngineOnError = true,
             privateViewingEnabled = true,
         )
@@ -535,9 +536,153 @@ class PlayerScreenRuntimeStateTest {
         assertNull(next.playbackEngineOverride)
     }
 
+    private fun autoRuntime(seekability: Boolean?, initialPositionMs: Long = 0L): PlayerScreenRuntime =
+        PlayerScreenRuntime(testPlayerScreenArgs().copy(initialPositionMs = initialPositionMs)).apply {
+            playerSettingsUiState = playerSettingsUiState.copy(
+                androidPlaybackEngine = AndroidPlaybackEngine.Auto,
+                autoSwitchPlaybackEngineOnError = false,
+                privateViewingEnabled = true,
+            )
+            resetIdentityStateIfNeeded()
+            playerControllerSourceUrl = activeSourceUrl
+            playerController = SeekRecorder(
+                canSeek = seekability != false,
+                playbackEngine = AndroidPlaybackEngine.ExoPlayer,
+                autoSeekability = seekability,
+            )
+        }
+
+    @Test
+    fun autoSwitchesAnUnseekableReadyFileBeforeAnySkip() = runTest {
+        val runtime = autoRuntime(false).apply { scope = backgroundScope }
+        val key = runtime.activePlaybackKey
+        val ready = PlayerPlaybackSnapshot(isLoading = false, positionMs = 200L, durationMs = 7_200_000L)
+        assertFalse(runtime.updatePlaybackSnapshot(ready, key))
+        assertEquals(AndroidPlaybackEngine.Libmpv, runtime.playbackEngineOverride)
+        assertEquals(200L, runtime.activeInitialPositionMs)
+        assertTrue(runtime.engineFailoverTriggered)
+        assertFalse(runtime.updatePlaybackSnapshot(ready, key))
+        assertFalse(runtime.maybeFailoverPlaybackEngine(AndroidPlaybackEngine.Libmpv))
+    }
+
+    @Test
+    fun autoKeepsExoPlayerForSeekableOrUnknownMediaAndWaitsForReadiness() = runTest {
+        val ready = PlayerPlaybackSnapshot(isLoading = false, durationMs = 7_200_000L)
+        for (support in listOf(true, null)) {
+            val runtime = autoRuntime(support).apply { scope = backgroundScope }
+            assertTrue(runtime.updatePlaybackSnapshot(ready))
+            assertNull(runtime.playbackEngineOverride)
+        }
+        val runtime = autoRuntime(false).apply { scope = backgroundScope }
+        assertTrue(runtime.updatePlaybackSnapshot(ready.copy(isLoading = true)))
+        assertNull(runtime.playbackEngineOverride)
+        assertFalse(runtime.updatePlaybackSnapshot(ready))
+        assertEquals(AndroidPlaybackEngine.Libmpv, runtime.playbackEngineOverride)
+    }
+
+    @Test
+    fun autoKeepsSavedResumeOffsetAndPausedStateWhenExoCannotSeek() = runTest {
+        val runtime = autoRuntime(false, initialPositionMs = 900_000L).apply {
+            scope = backgroundScope
+            shouldPlay = false
+            initialSeekApplied = true // Exo accepted the request during prepare.
+        }
+        assertFalse(runtime.updatePlaybackSnapshot(PlayerPlaybackSnapshot(isLoading = false)))
+        runtime.resetIdentityStateIfNeeded()
+        assertEquals(AndroidPlaybackEngine.Libmpv, runtime.playbackEngineOverride)
+        assertEquals(900_000L, runtime.activeInitialPositionMs)
+        assertFalse(runtime.initialSeekApplied)
+        assertFalse(runtime.shouldPlay)
+    }
+
+    @Test
+    fun autoKeepsSavedResumeFractionAndRecognizesEachNewSource() = runTest {
+        val runtime = autoRuntime(false).apply {
+            scope = backgroundScope
+            activeInitialProgressFraction = 0.25f
+            initialSeekApplied = false
+        }
+        val ready = PlayerPlaybackSnapshot(isLoading = false, durationMs = 1_000_000L)
+        assertFalse(runtime.updatePlaybackSnapshot(ready))
+        assertEquals(0.25f, runtime.activeInitialProgressFraction)
+        runtime.activeSourceUrl = "https://example.com/another.mp4"
+        runtime.resetIdentityStateIfNeeded()
+        runtime.playerControllerSourceUrl = runtime.activeSourceUrl
+        runtime.playerController = SeekRecorder(
+            playbackEngine = AndroidPlaybackEngine.ExoPlayer,
+            autoSeekability = true,
+        )
+        assertTrue(runtime.updatePlaybackSnapshot(ready))
+        assertNull(runtime.playbackEngineOverride)
+        assertFalse(runtime.engineFailoverTriggered)
+    }
+
+    @Test
+    fun autoDoesNotSwitchLiveCastStaleOrExplicitEngineSessions() = runTest {
+        val ready = PlayerPlaybackSnapshot(isLoading = false, durationMs = 7_200_000L)
+        val explicit = autoRuntime(false).apply {
+            scope = backgroundScope
+            playerSettingsUiState = playerSettingsUiState.copy(androidPlaybackEngine = AndroidPlaybackEngine.ExoPlayer)
+        }
+        assertTrue(explicit.updatePlaybackSnapshot(ready))
+        assertNull(explicit.playbackEngineOverride)
+        val cast = autoRuntime(false).apply { scope = backgroundScope }
+        assertTrue(cast.updatePlaybackSnapshot(ready.copy(castDeviceName = "TV")))
+        assertNull(cast.playbackEngineOverride)
+        val stale = autoRuntime(false).apply {
+            scope = backgroundScope
+            playerControllerSourceUrl = "https://example.com/previous.mp4"
+        }
+        assertTrue(stale.updatePlaybackSnapshot(ready))
+        assertNull(stale.playbackEngineOverride)
+        val live = autoRuntime(false).apply {
+            scope = backgroundScope
+            args = args.copy(contentType = "live", parentMetaType = "live")
+        }
+        assertTrue(live.updatePlaybackSnapshot(ready))
+        assertNull(live.playbackEngineOverride)
+    }
+
+    @Test
+    fun autoRetriesTheTargetWhenASeekableTimelineStillRestarts() = runTest {
+        val runtime = autoRuntime(true).apply {
+            scope = backgroundScope
+            playbackSnapshot = PlayerPlaybackSnapshot(isLoading = false, positionMs = 600_000L, durationMs = 7_200_000L)
+            initialLoadCompleted = true
+        }
+        runtime.seekBy(10_000L)
+        val zero = PlayerPlaybackSnapshot(isLoading = false, positionMs = 0L, durationMs = 7_200_000L)
+        assertFalse(runtime.updatePlaybackSnapshot(zero))
+        runtime.streamSeekCheck!!.firstZero = TimeSource.Monotonic.markNow() - 300.milliseconds
+        assertFalse(runtime.updatePlaybackSnapshot(zero))
+        assertEquals(AndroidPlaybackEngine.Libmpv, runtime.playbackEngineOverride)
+        assertEquals(610_000L, runtime.activeInitialPositionMs)
+    }
+
+    @Test
+    fun localFilesParticipateInAutoSelection() = runTest {
+        val runtime = autoRuntime(false).apply {
+            scope = backgroundScope
+            args = args.copy(contentType = LOCAL_VIDEO_TYPE, parentMetaType = LOCAL_VIDEO_TYPE)
+        }
+        assertFalse(runtime.updatePlaybackSnapshot(PlayerPlaybackSnapshot(isLoading = false)))
+        assertEquals(AndroidPlaybackEngine.Libmpv, runtime.playbackEngineOverride)
+    }
+
+    @Test
+    fun autoDoesNotOverrideAManualEngineSwitch() = runTest {
+        val runtime = autoRuntime(false).apply {
+            scope = backgroundScope
+            engineFailoverDisarmed = true
+        }
+        assertTrue(runtime.updatePlaybackSnapshot(PlayerPlaybackSnapshot(isLoading = false)))
+        assertNull(runtime.playbackEngineOverride)
+    }
+
     private class SeekRecorder(
         override val canSeek: Boolean = true,
         override val playbackEngine: AndroidPlaybackEngine? = null,
+        override val autoSeekability: Boolean? = null,
     ) : PlayerEngineController {
         val targets = mutableListOf<Long>()
         override fun seekTo(positionMs: Long) { targets += positionMs }

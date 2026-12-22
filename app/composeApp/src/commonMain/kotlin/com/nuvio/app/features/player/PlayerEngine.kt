@@ -6,6 +6,8 @@ import androidx.compose.ui.Modifier
 interface PlayerEngineController {
     val playbackEngine: AndroidPlaybackEngine? get() = null
     val canSeek: Boolean get() = true
+    /** Null until a local, on-demand timeline is ready for a reliable capability check. */
+    val autoSeekability: Boolean? get() = null
     val supportsNightMode: Boolean get() = true
     fun play()
     fun pause()

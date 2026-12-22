@@ -1,37 +1,10 @@
 package com.nuvio.app.features.player
 
-/**
- * Mirrors NuvioTV's `resolveAutoInternalPlayerEngine()`: anime goes to libmpv, everything else to
- * ExoPlayer, HDR/Dolby Vision takes precedence over anime.
- */
+/** Auto mode opens every file in ExoPlayer and checks the loaded media's seek capability. */
 internal fun resolveAutoPlaybackEngine(
     playbackEngineSetting: AndroidPlaybackEngine,
-    videoId: String?,
-    streamFilename: String?,
-    streamName: String?,
-    streamDescription: String?,
-    contentTitle: String?,
-    genres: List<String>,
-    country: String?,
-): AndroidPlaybackEngine? {
-    if (playbackEngineSetting != AndroidPlaybackEngine.Auto) return null
-
-    val streamMetadataText = buildString {
-        streamFilename?.let { appendLine(it) }
-        streamName?.let { appendLine(it) }
-        streamDescription?.let { appendLine(it) }
-        append(contentTitle.orEmpty())
-    }
-
-    // HDR / Dolby Vision takes precedence: libmpv would improperly tonemap it to SDR.
-    if (HDR_OR_DOLBY_VISION_REGEX.containsMatchIn(streamMetadataText)) {
-        return AndroidPlaybackEngine.ExoPlayer
-    }
-
-    if (isAnimeContent(videoId, genres, country)) return AndroidPlaybackEngine.Libmpv
-
-    return AndroidPlaybackEngine.ExoPlayer
-}
+): AndroidPlaybackEngine? =
+    AndroidPlaybackEngine.ExoPlayer.takeIf { playbackEngineSetting == AndroidPlaybackEngine.Auto }
 
 internal fun isAnimeContent(
     videoId: String?,
@@ -47,8 +20,6 @@ internal fun isAnimeContent(
 
     return genres.any { it.equals("animation", ignoreCase = true) } && isJapan(country)
 }
-
-private val HDR_OR_DOLBY_VISION_REGEX = Regex("""(?i)\b(hdr|hdr10\+?|dv|dolby\s*vision)\b""")
 
 // TMDB enrichment rewrites `country` as comma-joined ISO codes ("US, GB"), addon metadata as
 // full names ("Japan") — match whole comma-separated tokens.
