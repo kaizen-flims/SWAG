@@ -294,6 +294,7 @@ internal class PlayerScreenRuntime(
     var engineFailoverTriggered by mutableStateOf(false)
     var engineFailoverDisarmed by mutableStateOf(false)
     var engineFailoverSourceIdentity: String? = null
+    var seekabilitySwitchPlayWhenReady: Boolean? = null
     var pendingEngineSwitchTrackPreference by mutableStateOf<PendingEngineSwitchTrackPreference?>(null)
     var audioTracks by mutableStateOf<List<AudioTrack>>(emptyList())
     var serverAudioTracks by mutableStateOf<List<AudioTrack>>(emptyList())

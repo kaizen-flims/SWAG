@@ -223,6 +223,7 @@ internal fun PlayerScreenRuntime.manualSeekController(targetMs: Long): PlayerEng
         }
         return controller
     }
+    if (tryAutoSeekabilitySwitch(playbackSnapshot, requestedPositionMs = targetMs)) return null
     if (targetMs > 0L && !playbackSnapshot.isLoading && canRetryStreamSeek()) {
         offerSeekRetry(targetMs)
         return null

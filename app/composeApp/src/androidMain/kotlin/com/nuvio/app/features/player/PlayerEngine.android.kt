@@ -1453,6 +1453,10 @@ private fun ExoPlayerSurface(
             autoSyncCoordinator.wrap(object : PlayerEngineController { // AutoSync hook
                 override val playbackEngine = AndroidPlaybackEngine.ExoPlayer
                 override val canSeek: Boolean get() = exoPlayer.isCurrentMediaItemSeekable
+                override val autoSeekability: Boolean?
+                    get() = if (exoPlayer.playbackState == Player.STATE_READY &&
+                        !exoPlayer.currentTimeline.isEmpty && !exoPlayer.isCurrentMediaItemLive
+                    ) exoPlayer.isCurrentMediaItemSeekable else null
 
                 private var lastAppliedVolume: Float? = null
 
