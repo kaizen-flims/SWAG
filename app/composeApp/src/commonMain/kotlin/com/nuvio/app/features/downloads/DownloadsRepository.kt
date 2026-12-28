@@ -4,6 +4,11 @@ import com.nuvio.app.features.player.SubtitleRequestExtras
 import com.nuvio.app.features.player.addonSubtitleRequests
 import com.nuvio.app.features.streams.StreamItem
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -21,6 +26,70 @@ object DownloadsRepository {
 
     private val _hasUnseenCompleted = MutableStateFlow(false)
     val hasUnseenCompleted: StateFlow<Boolean> = _hasUnseenCompleted.asStateFlow()
+
+    private val migrationScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val _movingDownloads = MutableStateFlow(false)
+    val movingDownloads = _movingDownloads.asStateFlow()
+    private val _migrationMessage = MutableStateFlow<String?>(null)
+    val migrationMessage = _migrationMessage.asStateFlow()
+    private var profileGeneration = 0L
+    private var migrationRequested = false
+
+    fun moveExistingDownloads(manual: Boolean = false) {
+        if (!hasLoaded) {
+            ensureLoaded()
+            if (_movingDownloads.value) return
+        }
+        if (_movingDownloads.value) {
+            migrationRequested = true
+            return
+        }
+        DownloadsSettingsRepository.ensureLoaded()
+        val treeUri = DownloadsSettingsRepository.downloadLocationUri.value
+        if (treeUri.isNullOrBlank()) {
+            if (manual) _migrationMessage.value = "Choose a download folder first."
+            return
+        }
+        val items = _uiState.value.completedItems.filter { DownloadsPlatformDownloader.needsMove(it, treeUri) }
+        if (items.isEmpty()) {
+            if (manual) _migrationMessage.value = "All completed downloads are already in the selected folder."
+            return
+        }
+        val generation = profileGeneration
+        _movingDownloads.value = true
+        _migrationMessage.value = "Moving existing downloads…"
+        migrationScope.launch {
+            var moved = 0
+            var failed = 0
+            try {
+                for (item in items) {
+                    if (profileGeneration != generation || DownloadsSettingsRepository.downloadLocationUri.value != treeUri) break
+                    if (_uiState.value.items.none { it.id == item.id }) continue
+                    try {
+                        val updated = DownloadsPlatformDownloader.moveCompleted(item, treeUri)
+                        if (profileGeneration == generation) {
+                            mutateItem(item.id) { current ->
+                                if (current.fileName == item.fileName && current.status == DownloadStatus.Completed) updated else current
+                            }
+                        }
+                        moved++
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        failed++
+                    }
+                }
+                _migrationMessage.value = if (failed == 0) "Moved $moved download(s)." else
+                    "Moved $moved download(s); $failed could not be moved. Originals were kept. Select the folder again and retry."
+            } finally {
+                _movingDownloads.value = false
+                if (migrationRequested) {
+                    migrationRequested = false
+                    moveExistingDownloads()
+                }
+            }
+        }
+    }
 
     private val activeHandles = mutableMapOf<String, DownloadsTaskHandle>()
     private var hasLoaded = false
@@ -40,6 +109,7 @@ object DownloadsRepository {
     }
 
     fun clearLocalState() {
+        profileGeneration++
         activeHandles.values.forEach(DownloadsTaskHandle::cancel)
         activeHandles.clear()
         hasLoaded = false
@@ -146,11 +216,13 @@ object DownloadsRepository {
         var replacedExisting = false
         val currentItems = _uiState.value.items.toMutableList()
         val existing = currentItems.firstOrNull { it.logicalContentKey == logicalKey }
+        if (existing != null && _movingDownloads.value) return DownloadEnqueueResult.MovingDownloads
         if (existing != null) {
             replacedExisting = true
             activeHandles.remove(existing.id)?.cancel()
             DownloadsPlatformDownloader.removeFile(playableLocalFileUri(existing) ?: existing.localFileUri)
             DownloadsPlatformDownloader.removePartialFile(existing.fileName)
+            DownloadsPlatformDownloader.removeArtwork(existing)
             currentItems.removeAll { it.id == existing.id }
         }
 
@@ -271,8 +343,10 @@ object DownloadsRepository {
     fun cancelDownload(downloadId: String) {
         ensureLoaded()
         val item = _uiState.value.items.firstOrNull { it.id == downloadId } ?: return
+        if (_movingDownloads.value && item.status == DownloadStatus.Completed) return
 
         activeHandles.remove(downloadId)?.cancel()
+        DownloadsPlatformDownloader.removeArtwork(item)
         DownloadsPlatformDownloader.removeFile(playableLocalFileUri(item) ?: item.localFileUri)
         DownloadsPlatformDownloader.removePartialFile(item.fileName)
 
@@ -281,6 +355,7 @@ object DownloadsRepository {
     }
 
     private fun loadFromDisk() {
+        profileGeneration++
         _hasUnseenCompleted.value = false
         hasLoaded = true
         val payload = DownloadsStorage.loadPayload().orEmpty().trim()
@@ -309,6 +384,7 @@ object DownloadsRepository {
         }
         normalized.filter { it.status == DownloadStatus.Downloading && it.id !in activeHandles }
             .forEach(::startDownload)
+        moveExistingDownloads()
     }
 
     private fun startDownload(item: DownloadItem) {
@@ -347,6 +423,7 @@ object DownloadsRepository {
                         updatedAtEpochMs = DownloadsClock.nowEpochMs(),
                     )
                 }
+                moveExistingDownloads()
             },
             onFailure = { message ->
                 activeHandles.remove(item.id)
