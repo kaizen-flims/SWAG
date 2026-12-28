@@ -26,6 +26,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -89,6 +91,8 @@ fun DownloadsScreen(
         return
     }
 
+    val moving by DownloadsRepository.movingDownloads.collectAsStateWithLifecycle()
+    val migrationMessage by DownloadsRepository.migrationMessage.collectAsStateWithLifecycle()
     val tokens = MaterialTheme.nuvio
 
     NuvioScreen {
@@ -131,6 +135,23 @@ fun DownloadsScreen(
                     }
                 },
             )
+        }
+
+        if (selectedShowId == null && uiState.completedItems.isNotEmpty()) {
+            item {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    TextButton(
+                        onClick = { DownloadsRepository.moveExistingDownloads(manual = true) },
+                        enabled = !moving,
+                    ) {
+                        Text(if (moving) "Moving downloads…" else "Move existing downloads")
+                    }
+                    if (moving) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    migrationMessage?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
         }
 
         if (selectedShowId == null) {
@@ -249,6 +270,8 @@ private fun LazyListScope.downloadsRootContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
+                    DownloadArtwork(item, seriesPoster = true, modifier = Modifier.size(width = 56.dp, height = 82.dp))
+                    Spacer(Modifier.width(12.dp))
                     Column(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -369,6 +392,7 @@ private fun DownloadRow(
     onRetry: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val moving by DownloadsRepository.movingDownloads.collectAsStateWithLifecycle()
     val displayTitle = item.displayTitle()
     val displaySubtitle = downloadDisplaySubtitle(
         item = item,
@@ -379,7 +403,7 @@ private fun DownloadRow(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 6.dp)
-            .clickable(enabled = item.isPlayable, onClick = onOpen),
+            .clickable(enabled = item.isPlayable && !moving, onClick = onOpen),
         shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
@@ -394,6 +418,13 @@ private fun DownloadRow(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Top,
             ) {
+                DownloadArtwork(
+                    item,
+                    seriesPoster = false,
+                    modifier = if (item.isEpisode) Modifier.size(width = 100.dp, height = 62.dp)
+                        else Modifier.size(width = 58.dp, height = 86.dp),
+                )
+                Spacer(Modifier.width(12.dp))
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
@@ -418,6 +449,15 @@ private fun DownloadRow(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    if (item.status == DownloadStatus.Completed) {
+                        Text(
+                            text = DownloadsPlatformDownloader.locationLabel(item),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -447,7 +487,7 @@ private fun DownloadRow(
                             }
                         }
                         DownloadStatus.Completed -> {
-                            IconButton(onClick = onOpen) {
+                            IconButton(onClick = onOpen, enabled = !moving) {
                                 Icon(
                                     imageVector = Icons.Rounded.PlayArrow,
                                     contentDescription = stringResource(Res.string.action_play),
@@ -455,7 +495,7 @@ private fun DownloadRow(
                             }
                         }
                     }
-                    IconButton(onClick = onDelete) {
+                    IconButton(onClick = onDelete, enabled = !moving || item.status != DownloadStatus.Completed) {
                         Icon(
                             imageVector = Icons.Rounded.Delete,
                             contentDescription = stringResource(Res.string.action_delete),

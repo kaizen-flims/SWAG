@@ -93,7 +93,8 @@ enum class DownloadEnqueueResult {
     Replaced,
     MissingUrl,
     UnsupportedFormat,
-    RequiresWifi;
+    RequiresWifi,
+    MovingDownloads;
 
     fun toastMessage(): String = runBlocking {
         when (this@DownloadEnqueueResult) {
@@ -102,6 +103,7 @@ enum class DownloadEnqueueResult {
             MissingUrl -> getString(Res.string.downloads_enqueue_missing_url)
             UnsupportedFormat -> getString(Res.string.downloads_enqueue_unsupported_format)
             RequiresWifi -> getString(Res.string.downloads_enqueue_requires_wifi)
+            MovingDownloads -> "Wait until existing downloads have finished moving."
         }
     }
 }

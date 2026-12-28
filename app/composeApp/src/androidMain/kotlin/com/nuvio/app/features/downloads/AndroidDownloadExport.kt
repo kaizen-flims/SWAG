@@ -109,6 +109,69 @@ internal object AndroidDownloadExport {
         }
     }
 
+    fun isInFolder(documentUri: String, treeUri: String): Boolean = runCatching {
+        val document = Uri.parse(documentUri)
+        val tree = Uri.parse(treeUri)
+        if (document.authority != tree.authority) return@runCatching false
+        val treeId = DocumentsContract.getTreeDocumentId(tree)
+        DocumentsContract.getTreeDocumentId(document) == treeId
+    }.getOrDefault(false)
+
+    suspend fun copyDocumentInto(folder: DocumentFile, oldUri: String, fileName: String): Uri = withContext(Dispatchers.IO) {
+        val source = Uri.parse(oldUri)
+        val sourceFile = DocumentFile.fromSingleUri(context, source)
+            ?: throw IOException("Original download is inaccessible")
+        val expected = sourceFile.length().takeIf { it > 0L }
+            ?: throw IOException("Cannot verify the original file size")
+        val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(fileName.substringAfterLast('.').lowercase())
+            ?: "video/mp4"
+        val target = folder.createFile(mime, fileName) ?: throw IOException("Cannot create destination file")
+        try {
+            val input = context.contentResolver.openInputStream(source) ?: throw IOException("Cannot read original file")
+            input.use { from ->
+                val output = context.contentResolver.openOutputStream(target.uri, "w") ?: throw IOException("Cannot write destination file")
+                output.use { to ->
+                    val buffer = ByteArray(256 * 1024)
+                    var copied = 0L
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val count = from.read(buffer)
+                        if (count == -1) break
+                        to.write(buffer, 0, count)
+                        copied += count
+                    }
+                    check(copied == expected) { "Incomplete download copy" }
+                }
+            }
+            check(target.length() == expected) { "Incomplete download copy" }
+            target.uri
+        } catch (error: Throwable) {
+            runCatching { target.delete() }
+            throw error
+        }
+    }
+
+    fun copySubtitleFiles(oldUri: String, privateVideo: File, newUri: String) {
+        val source = if (isContentUri(oldUri)) subtitleDirectory(oldUri) else File(privateVideo.path + ".subtitles")
+        if (source.isDirectory) {
+            val target = subtitleDirectory(newUri)
+            check(source.copyRecursively(target, overwrite = true)) { "Could not move subtitles" }
+        }
+    }
+
+    fun scanVideo(uri: String) {
+        runCatching {
+            val document = Uri.parse(uri)
+            if (document.authority != "com.android.externalstorage.documents") return
+            val id = DocumentsContract.getDocumentId(document)
+            if (!id.startsWith("primary:")) return
+            val root = android.os.Environment.getExternalStorageDirectory()
+            val file = File(root, id.substringAfter(':')).canonicalFile
+            if (!file.path.startsWith(root.canonicalPath + File.separator)) return
+            android.media.MediaScannerConnection.scanFile(context, arrayOf(file.path), null, null)
+        }
+    }
+
     fun exists(uri: String): Boolean = runCatching {
         DocumentFile.fromSingleUri(context, Uri.parse(uri))?.exists() == true
     }.getOrDefault(false)

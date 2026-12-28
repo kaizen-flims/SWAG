@@ -55,6 +55,19 @@ internal class AndroidDownloadStore(private val directory: File) {
         transform(current).also(::save)
     }
 
+    fun recordCompletedMove(item: DownloadItem, treeUri: String, generation: String?) = synchronized(lock) {
+        val previous = get(item.fileName)
+        check(previous?.generation == generation && (previous == null || previous.item.id == item.id)) {
+            "Download changed while it was being moved"
+        }
+        save(AndroidDownloadTransfer(
+            item = item,
+            jobId = previous?.jobId ?: ((state.value.values.maxOfOrNull { it.jobId } ?: 0) + 1),
+            generation = generation ?: UUID.randomUUID().toString(),
+            exportTreeUri = treeUri,
+        ))
+    }
+
     fun remove(fileName: String) = synchronized(lock) {
         AtomicFile(recordFile(fileName)).delete()
         state.value = state.value - fileName

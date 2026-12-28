@@ -106,6 +106,35 @@ internal actual object DownloadsPlatformDownloader {
         return localFile.takeIf { it.exists() }?.toURI()?.toString()
     }
 
+    actual suspend fun moveCompleted(item: DownloadItem, treeUri: String): DownloadItem =
+        checkNotNull(downloadScheduler) { "Downloads are not initialized" }.moveCompleted(item, treeUri)
+
+    actual fun needsMove(item: DownloadItem, treeUri: String): Boolean =
+        item.status == DownloadStatus.Completed && item.localFileUri?.let {
+            !AndroidDownloadExport.isInFolder(it, treeUri)
+        } == true
+
+    actual fun locationLabel(item: DownloadItem): String {
+        val uri = item.localFileUri ?: return ""
+        if (!AndroidDownloadExport.isContentUri(uri)) return "Private app storage"
+        return runCatching {
+            val parsed = android.net.Uri.parse(uri)
+            val id = android.provider.DocumentsContract.getDocumentId(parsed)
+            if (parsed.authority == "com.android.externalstorage.documents") {
+                val volume = id.substringBefore(':')
+                val path = id.substringAfter(':').substringBeforeLast('/', "")
+                (if (volume == "primary") "Internal storage" else volume) + " / " + path
+            } else {
+                val tree = android.provider.DocumentsContract.getTreeDocumentId(parsed)
+                tree
+            }
+        }.getOrDefault("Selected download folder")
+    }
+
+    actual fun removeArtwork(item: DownloadItem) {
+        appContext?.let { context -> observerScope.launch(Dispatchers.IO) { AndroidDownloadArtwork.remove(context, item) } }
+    }
+
     actual fun openDownloadsDirectory(): Boolean {
         val context = appContext ?: return false
         val treeUri = DownloadsSettingsRepository.run {

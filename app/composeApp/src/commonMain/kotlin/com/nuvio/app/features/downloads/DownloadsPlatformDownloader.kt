@@ -30,4 +30,12 @@ internal expect object DownloadsPlatformDownloader {
     fun resolveLocalFileUri(localFileUri: String?, destinationFileName: String): String?
 
     fun openDownloadsDirectory(): Boolean
+
+    suspend fun moveCompleted(item: DownloadItem, treeUri: String): DownloadItem
+
+    fun needsMove(item: DownloadItem, treeUri: String): Boolean
+
+    fun locationLabel(item: DownloadItem): String
+
+    fun removeArtwork(item: DownloadItem)
 }

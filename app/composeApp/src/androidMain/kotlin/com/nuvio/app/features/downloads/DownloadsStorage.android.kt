@@ -25,19 +25,18 @@ internal actual object DownloadsStorage {
             ?.apply()
     }
 
-    actual fun getDownloadLocationUri(): String? =
-        preferences?.getString(ProfileScopedKey.of(downloadLocationUriKey), null)
+    actual fun getDownloadLocationUri(): String? {
+        val prefs = preferences ?: return null
+        if (prefs.contains(downloadLocationUriKey)) return prefs.getString(downloadLocationUriKey, null)?.takeIf { it.isNotBlank() }
+        val legacy = prefs.getString(ProfileScopedKey.of(downloadLocationUriKey), null)
+        if (legacy != null) prefs.edit().putString(downloadLocationUriKey, legacy).apply()
+        return legacy
+    }
 
     actual fun setDownloadLocationUri(uri: String?) {
         preferences
             ?.edit()
-            ?.run {
-                if (uri == null) {
-                    remove(ProfileScopedKey.of(downloadLocationUriKey))
-                } else {
-                    putString(ProfileScopedKey.of(downloadLocationUriKey), uri)
-                }
-            }
+            ?.putString(downloadLocationUriKey, uri.orEmpty())
             ?.apply()
     }
 }

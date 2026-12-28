@@ -47,6 +47,7 @@ object DownloadsSettingsRepository {
         ensureLoaded()
         _downloadLocationUri.value = uri
         DownloadsStorage.setDownloadLocationUri(uri)
+        if (!uri.isNullOrBlank()) DownloadsRepository.moveExistingDownloads()
     }
 
     // No-op: called from DownloadsRepository.onProfileChanged() for symmetry with the other

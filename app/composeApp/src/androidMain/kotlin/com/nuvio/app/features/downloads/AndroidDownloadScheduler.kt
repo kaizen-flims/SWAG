@@ -57,6 +57,10 @@ internal class AndroidDownloadScheduler(val context: Context) {
             ?.let { stale -> cleanupScope.launch { AndroidDownloadExport.delete(stale) } }
         val existing = previous?.generation == transfer.generation
         if (existing && Build.VERSION.SDK_INT >= 34) return transfer
+        if (exportTreeUri == null || AndroidDownloadExport.writableFolder(exportTreeUri) == null) {
+            fail(transfer, IllegalStateException("Choose a writable download folder in Downloads settings, then retry."))
+            return store.get(item.fileName) ?: transfer
+        }
         try {
             if (Build.VERSION.SDK_INT >= 34) {
                 check(jobScheduler().schedule(buildJob(transfer)) == JobScheduler.RESULT_SUCCESS) {
@@ -177,6 +181,9 @@ internal class AndroidDownloadScheduler(val context: Context) {
                 .connectionPool(ConnectionPool())
                 .build()
         } else downloadHttpClient
+        val artwork = CoroutineScope(currentCoroutineContext()).launch(Dispatchers.IO) {
+            AndroidDownloadArtwork.save(context, transfer.item)
+        }
         val subtitles = CoroutineScope(currentCoroutineContext()).launch {
             try {
                 DownloadSubtitles.prepare(transfer.item, destination.toURI().toString())
@@ -204,12 +211,11 @@ internal class AndroidDownloadScheduler(val context: Context) {
                 }
             }
 
-            val exportFolder = transfer.exportTreeUri?.let { treeUri ->
-                AndroidDownloadExport.writableFolder(treeUri).also {
-                    if (it == null) Log.w(TAG, "Download location unavailable, keeping $fileName in app storage")
-                }
-            }
-            val partialDocument = if (exportFolder != null && !destination.isFile) {
+            val treeUri = transfer.exportTreeUri
+                ?: throw IllegalStateException("Choose a download folder in Downloads settings, then retry.")
+            val exportFolder = AndroidDownloadExport.writableFolder(treeUri)
+                ?: throw IllegalStateException("The selected download folder is not writable. Select it again in Downloads settings, then retry.")
+            val partialDocument = if (!destination.isFile) {
                 directPartial(transfer, exportFolder)
             } else null
             if (!isActive(transfer)) return@withLock false
@@ -225,9 +231,11 @@ internal class AndroidDownloadScheduler(val context: Context) {
                 )
                 currentCoroutineContext().ensureActive()
                 subtitles.join()
+                artwork.join()
                 updateActive(transfer) { current ->
                     val finalUri = AndroidDownloadExport.finalizePartial(partialDocument, fileName).toString()
                     runCatching { AndroidDownloadExport.moveSubtitles(destination, finalUri) }
+                    AndroidDownloadExport.scanVideo(finalUri)
                     val bytes = runCatching { AndroidDownloadExport.sink(finalUri).length() }
                         .getOrDefault(current.item.downloadedBytes)
                     current.copy(
@@ -258,25 +266,26 @@ internal class AndroidDownloadScheduler(val context: Context) {
             currentCoroutineContext().ensureActive()
             if (!isActive(transfer)) return@withLock false
             subtitles.join()
+            artwork.join()
             if (!destination.isFile && !partialFile.renameTo(destination)) {
                 throw IOException("Could not finalize the downloaded file")
             }
             val bytes = destination.length()
-            val exportedUri = exportFolder?.let { AndroidDownloadExport.copyInto(it, destination).toString() }
+            val exportedUri = AndroidDownloadExport.copyInto(exportFolder, destination).toString()
             val completed = updateActive(transfer) { current ->
-                if (exportedUri != null) {
-                    AndroidDownloadExport.moveSubtitles(destination, exportedUri)
-                    destination.delete()
-                }
+                AndroidDownloadExport.copySubtitleFiles(destination.toURI().toString(), destination, exportedUri)
                 current.copy(item = current.item.copy(
                     status = DownloadStatus.Completed,
-                    localFileUri = exportedUri ?: destination.toURI().toString(),
+                    localFileUri = exportedUri,
                     downloadedBytes = bytes,
                     totalBytes = bytes,
                     errorMessage = null,
                 ))
             }
-            if (exportedUri != null && completed?.item?.localFileUri != exportedUri) {
+            if (completed?.item?.localFileUri == exportedUri) {
+                if (destination.delete()) File(destination.path + ".subtitles").deleteRecursively()
+                AndroidDownloadExport.scanVideo(exportedUri)
+            } else {
                 AndroidDownloadExport.delete(exportedUri)
             }
             false
@@ -291,7 +300,48 @@ internal class AndroidDownloadScheduler(val context: Context) {
             retry
         } finally {
             subtitles.cancel()
+            artwork.cancel()
             if (network != null) withContext(NonCancellable + Dispatchers.IO) { client.connectionPool.evictAll() }
+        }
+    }
+
+    // Copy and verify first. Persist the new URI before removing the original.
+    suspend fun moveCompleted(item: DownloadItem, treeUri: String): DownloadItem = lock(item.fileName).withLock {
+        withContext(Dispatchers.IO) {
+            val previous = store.get(item.fileName)
+            val current = previous?.takeIf { it.item.id == item.id }?.item ?: item
+            require(current.status == DownloadStatus.Completed) { "Download is not completed" }
+            val oldUri = current.localFileUri ?: throw IOException("Download file is missing")
+            if (AndroidDownloadExport.isInFolder(oldUri, treeUri)) return@withContext current
+            val folder = AndroidDownloadExport.writableFolder(treeUri)
+                ?: throw IOException("Select a writable download folder again.")
+            val privateFile = File(directory, current.fileName)
+            val newUri = if (!AndroidDownloadExport.isContentUri(oldUri)) {
+                if (!privateFile.isFile) throw IOException("Download file is missing")
+                AndroidDownloadExport.copyInto(folder, privateFile).toString()
+            } else {
+                AndroidDownloadExport.copyDocumentInto(folder, oldUri, current.fileName).toString()
+            }
+            try {
+                AndroidDownloadExport.copySubtitleFiles(oldUri, privateFile, newUri)
+                val moved = current.copy(localFileUri = newUri, updatedAtEpochMs = System.currentTimeMillis())
+                store.recordCompletedMove(moved, treeUri, previous?.generation)
+                // The transfer record is now durable. Keep the original if cleanup fails.
+                if (AndroidDownloadExport.isContentUri(oldUri)) {
+                    if (AndroidDownloadExport.delete(oldUri)) AndroidDownloadExport.subtitleDirectory(oldUri).deleteRecursively()
+                } else if (privateFile.delete()) {
+                    File(privateFile.path + ".subtitles").deleteRecursively()
+                }
+                AndroidDownloadExport.scanVideo(newUri)
+                moved
+            } catch (error: Throwable) {
+                // Never delete the only copy if the move record has already been committed.
+                if (store.get(item.fileName)?.item?.localFileUri != newUri) {
+                    AndroidDownloadExport.delete(newUri)
+                    AndroidDownloadExport.subtitleDirectory(newUri).deleteRecursively()
+                }
+                throw error
+            }
         }
     }
 
