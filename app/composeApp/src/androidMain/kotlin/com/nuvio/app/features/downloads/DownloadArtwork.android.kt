@@ -76,7 +76,8 @@ internal object AndroidDownloadArtwork {
         null
     }
 
-    private fun fetch(url: String, target: File): Bitmap? = runCatching {
+    private fun fetch(url: String, target: File): Bitmap? {
+        return runCatching {
         val bytes = client.newCall(Request.Builder().url(url).build()).execute().use { response ->
             if (!response.isSuccessful) return null
             val body = response.body ?: return null
@@ -110,7 +111,8 @@ internal object AndroidDownloadArtwork {
             temp.delete()
         }
         bitmap
-    }.getOrNull()
+        }.getOrNull()
+    }
 
     fun remove(context: Context, item: DownloadItem) {
         directory(context).listFiles()?.filter { it.name.startsWith(key(item) + "-") }?.forEach { it.delete() }
